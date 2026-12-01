@@ -71,7 +71,7 @@ The API allows **100 requests per minute** per API key. When you exceed it, the 
 
 ## Return values
 
-Methods return the parsed response body as-is, as a `serde_json::Value`: single items come back as `{"data": {...}}`, lists as `{"data": [...], "pagination": {...}}`, and some responses carry extra sibling keys (media uploads include `compatibility`, PDF uploads include `slides` and `media_ids`, post creates targeting X with a URL in the text include `warnings`). Endpoints that respond `204 No Content` (deletes) resolve to `Value::Null`. Index into values with `post["data"]["id"]`, or deserialize into your own structs with `serde_json::from_value`.
+Methods return the parsed response body as-is, as a `serde_json::Value`: single items come back as `{"data": {...}}`, lists as `{"data": [...], "pagination": {...}}`, and some responses carry extra sibling keys (media uploads include `compatibility`, PDF uploads include `slides` and `media_ids`, post create and update answers can include `warnings`: `x_url_post_credits`, `image_fit` and `ignored_fields`). Endpoints that respond `204 No Content` (deletes) resolve to `Value::Null`. Index into values with `post["data"]["id"]`, or deserialize into your own structs with `serde_json::from_value`.
 
 ## Posts
 
@@ -130,7 +130,7 @@ client.posts().update(id, UpdatePostParams { draft: Some(false), ..Default::defa
 
 ### Comment-to-DM automations
 
-Answer a keyword in an Instagram comment with a DM, once per person, with an optional public reply under the comment. Set `comment_dm_automation` on `create` (Instagram must be in `channels`) and the automation is bound to that post; it starts listening once the post is live. Needs the opt-in `automations:write` scope on the key. `client.automations()` manages the automations themselves (`list`, `get`, `create`, `update`, `delete`) and reads their activity (`list_events`, `automations:read`). On `update`, `comment_dm_automation: Some(json!({...}))` replaces the post's automation and `Some(json!(null))` removes it. Instagram rules: one private reply per comment, within 7 days; OmniSocials caps sends at 700 DMs an hour per account, and an answer over the cap waits in a queue for up to a day.
+Answer a keyword in an Instagram comment with a DM, once per person, with an optional public reply under the comment. Set `comment_dm_automation` on `create` (Instagram must be in `channels`) and the automation is bound to that post; it starts listening once the post is live. Needs the opt-in `automations:write` scope on the key. `client.automations()` manages the automations themselves (`list`, `get`, `create`, `update`, `delete`) and reads their activity and results (`list_events`, `results`, `event_story`, `automations:read`). On `update`, `comment_dm_automation: Some(json!({...}))` replaces the post's automation and `Some(json!(null))` removes it. Instagram rules: one private reply per comment, within 7 days; OmniSocials caps sends at 700 DMs an hour per account, and an answer over the cap waits in a queue for up to a day.
 
 ```rust
 use omnisocials::{CreatePostParams, ListAutomationEventsParams};
@@ -200,6 +200,48 @@ client.automations().update(automation_id, UpdateAutomationParams {
     ..Default::default()
 }).await?;
 ```
+
+A link button under the DM (`"dm": {"text", "button": {"title", "url"}}`, Instagram and Facebook) has a `title` of 1 to 20 characters and a `url` that starts with `https://`, at most 900 characters (an `http://` address is a `400 validation_error`; the answer carries the parsed address, so a space becomes `%20`). With a button the DM text holds 640 characters (else 1000). Instagram shows the button on every answer; Facebook shows it on a DM answer in Messenger, and a Facebook comment answer carries the address on its own line under the text instead (that one is not counted). The button opens a short link on OmniSocials that counts the tap and forwards to your address (for 60 days after the DM and while your organisation has a plan; a link checker never counts): `stats.linked` and `stats.clicked` count the answers with a button and the taps, and `event["clicked_at"]` is the first tap. The follow-up's button is counted the same way when its address starts with `https://` (`stats.follow_up_clicks`). A link written in the DM text itself is never changed or counted. On update, leaving `button` out keeps it and `"button": null` removes it. X has no buttons in DMs: a button there is a `400 dm_button_not_supported`. The button goes on `automations().create` and `update` only, not in a post's `comment_dm_automation`.
+
+```rust
+use omnisocials::CreateAutomationParams;
+
+client.automations().create(CreateAutomationParams {
+    post_id: Some("1024".into()),
+    trigger: Some(json!({ "keywords": ["guide"] })),
+    actions: json!({
+        "dm": {
+            "text": "Here is the guide 👇",
+            "button": { "title": "Get the guide", "url": "https://example.com/guide" }
+        }
+    }),
+    ..Default::default()
+}).await?;
+```
+
+`results` reads what an automation did in a period: `steps` (`commented`, `got_dm`, `tapped`, `got_link`, `followed`, `linked`, `clicked`, `follow_ups`, `follow_up_clicked`, `answered`, `variants`, `public_replies`), the `comments` on its posts, why people got no DM (`not_sent`), a `series` per day (per week from Monday for `"all"`; each point has `sent`, `clicked`, `commented`, `answered`, `not_sent`, `tapped`, `got_link` and `follow_ups`) and the `posts` that went live on the automation's channel in the period (at most 9, oldest first). `period` is `"7d"`, `"30d"` (default) or `"all"`; the days are counted in `time_zone` (default UTC). `list_events` takes `filter: Some("clicked".into())` (people who tapped the link button) or `"answered"` (people who wrote back within 7 days), `outcome: Some("not_sent".into())` lists the people who got no DM (`skipped` and `failed` together), and each event carries `linked`, `clicked_at`, `replied_at` and `match` (the keyword matched in another form, such as "LINKS" for "link"). `event_story` reads one person's whole story: what they wrote, the post, the DM and the conversation after it (`messages`, and `said` for a DM or story reply, need the `inbox:read` scope; without it they are null).
+
+```rust
+use omnisocials::AutomationResultsParams;
+
+let results = client.automations().results(automation_id, AutomationResultsParams {
+    period: Some("7d".into()),
+    time_zone: Some("Europe/Amsterdam".into()),
+}).await?;
+println!("{} got the DM, {} tapped the link", results["data"]["steps"]["got_dm"], results["data"]["steps"]["clicked"]);
+
+let tapped = client.automations().list_events(automation_id, ListAutomationEventsParams {
+    filter: Some("clicked".into()),
+    ..Default::default()
+}).await?;
+println!("{}", tapped["counts"]["clicked"]);
+
+let event_id = tapped["data"][0]["id"].as_str().unwrap();
+let story = client.automations().event_story(automation_id, event_id).await?;
+println!("{} messages after the comment", story["data"]["messages"].as_array().map_or(0, |m| m.len()));
+```
+
+`"match": "word"` (the default) also catches the forms people write: capitals, accents and fancy letters, longer letter runs ("guideee"), a plural or common ending ("guides"). It never matches part of another word ("linkedin" does not match "link") and does not fix typos.
 
 A Facebook Page works the same way, and the DM lands in Messenger: set `platform: Some("facebook".into())` on `CreateAutomationParams`, or `facebook_post_id` for a Page post published outside OmniSocials. On a post, `comment_dm_automation: Some(json!({"platforms": ["instagram", "facebook"], ...}))` makes one automation per channel with the same keywords and DM. Facebook has no story replies.
 

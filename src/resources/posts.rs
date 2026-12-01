@@ -85,6 +85,13 @@ impl Posts<'_> {
     /// `platform`, `media_url`, `ratio`, `target` and `crop_url`);
     /// `media_fit` on the params steers it per channel.
     ///
+    /// A top-level body field the endpoint does not read is no error, but
+    /// the `warnings` array then starts with an `ignored_fields` entry whose
+    /// `fields` lists them (e.g. `["platforms"]`, at most 20, each cut to 64
+    /// characters); nothing under them was saved. Channel options go at the
+    /// top level (`"linkedin": { "first_comment": ... }`), not under
+    /// `platforms`.
+    ///
     /// A media id that is still processing (a large video is checked and
     /// converted after upload) answers `409 media_processing` and nothing is
     /// created: wait until `media().get(id)` says `ready`, then send the
@@ -108,7 +115,11 @@ impl Posts<'_> {
     /// the response can carry a top-level `warnings` array: `image_fit`
     /// entries when the update changes the images or `media_fit`
     /// (`media_fit` alone re-decides the stored images; `keep` gives the
-    /// original back).
+    /// original back), and an `ignored_fields` entry first when the body has
+    /// top-level fields the update does not read (listed in `fields`).
+    /// `link_url`, `link_title`, `link_description` and `link_thumbnail_url`
+    /// set or change the link card as on create (`Some(None)` removes the
+    /// card or that field; see [`UpdatePostParams`]).
     ///
     /// 409 answers, where nothing is changed: `post_publishing` while the
     /// post is publishing (status `posting`) or a retry publishes one of its

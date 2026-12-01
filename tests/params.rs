@@ -187,6 +187,25 @@ fn post_params_media_fit_is_a_per_channel_map() {
 }
 
 #[test]
+fn update_post_params_link_card_fields() {
+    // link_url + link_title set the card; the fields left None are omitted.
+    let set = serde_json::to_value(UpdatePostParams {
+        link_url: Some(Some("https://example.com/blog/new-feature".into())),
+        link_title: Some(Some("New feature".into())),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        set,
+        json!({ "link_url": "https://example.com/blog/new-feature", "link_title": "New feature" })
+    );
+
+    // Some(None) => explicit JSON null, which removes the card.
+    let removed = serde_json::to_value(UpdatePostParams { link_url: Some(None), ..Default::default() }).unwrap();
+    assert_eq!(removed, json!({ "link_url": null }));
+}
+
+#[test]
 fn update_post_params_thread_parts_null_survives() {
     let params = UpdatePostParams {
         x: Some(json!({"thread_parts": null})),
@@ -366,6 +385,40 @@ fn automation_params_serialize() {
             "actions": {"dm": {"text": "Here is the guide"}}
         })
     );
+}
+
+#[test]
+fn automation_dm_button_serializes_and_null_removes() {
+    // Create with a link button under the DM.
+    let created = serde_json::to_value(CreateAutomationParams {
+        post_id: Some("12345".into()),
+        actions: json!({"dm": {
+            "text": "Here is the guide",
+            "button": {"title": "Get the guide", "url": "https://example.com/guide"}
+        }}),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        created["actions"]["dm"]["button"],
+        json!({"title": "Get the guide", "url": "https://example.com/guide"})
+    );
+
+    // Update: "button": null removes the stored button and stays in the body.
+    let removed = serde_json::to_value(UpdateAutomationParams {
+        actions: Some(json!({"dm": {"text": "Here is the guide", "button": null}})),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(removed, json!({"actions": {"dm": {"text": "Here is the guide", "button": null}}}));
+
+    // Left out: no button key, the stored one is kept.
+    let kept = serde_json::to_value(UpdateAutomationParams {
+        actions: Some(json!({"dm": {"text": "New text"}})),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(kept["actions"]["dm"].get("button").is_none());
 }
 
 #[test]

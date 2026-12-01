@@ -58,7 +58,7 @@ pub use x_statistics_params::{
 pub use types::{
     AccountAnalyticsParams, AdBudget, AdDraftAd, AdDraftParams, AdDraftPlatform, AdDraftSchedule,
     AdDraftTargeting, AdMediaFile, AdPlacementMedia, AdSchedule, AnalyticsOverviewParams,
-    ApprovePostParams, AttachAdDraftAccountParams, BestTimesParams, BoostPostMultiParams, BoostPostParams,
+    ApprovePostParams, AutomationResultsParams, AttachAdDraftAccountParams, BestTimesParams, BoostPostMultiParams, BoostPostParams,
     CheckMediaParams, Content, CreateAutomationParams, CreateFolderParams, CreateHashtagSetParams,
     CreatePostParams,
     CreateWebhookParams, GetMessagesParams, Hashtags, KeywordMetricsParams, KeywordResearchParams,

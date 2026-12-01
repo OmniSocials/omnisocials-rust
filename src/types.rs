@@ -442,6 +442,27 @@ pub struct UpdatePostParams {
     /// Post type, e.g. `"post"`, `"story"`, `"reel"`.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
+    /// Link card (LinkedIn / Facebook text posts), as on create.
+    /// `Some(Some(url))` (http or https) sets it: the same URL as stored
+    /// keeps the stored title, description and thumbnail; another URL
+    /// starts a new card with only this request's link fields. `Some(None)`
+    /// sends JSON `null` and removes the card (as does `""`). `None` leaves
+    /// it untouched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_url: Option<Option<String>>,
+    /// Title of the link card: `Some(Some(..))` sets it, `Some(None)` (or
+    /// `""`) clears it, `None` leaves it. Without `link_url` it changes the
+    /// stored card (a post without a card answers 400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_title: Option<Option<String>>,
+    /// Description of the link card; same rules as `link_title`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_description: Option<Option<String>>,
+    /// Thumbnail of the link card; same rules as `link_title`. Must be http
+    /// or https: unlike create, which drops a bad thumbnail, an update
+    /// answers 400.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_thumbnail_url: Option<Option<String>>,
     /// Instagram location tag (a Facebook Place id; see `locations().search`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location_id: Option<String>,
@@ -875,12 +896,31 @@ pub struct ListAutomationEventsParams {
     /// as there is room), `"opted_out"` (the person replied STOP on X) or
     /// `"waiting"` (Follow first: asked to follow, the link goes out after
     /// the follow; or the tap step of a follow-up: the link goes out after
-    /// the tap).
+    /// the tap). `"not_sent"` = `skipped` and `failed` together (the people
+    /// who got no DM).
     pub outcome: Option<String>,
+    /// `"clicked"` (people who tapped the DM's link button) or `"answered"`
+    /// (people who wrote back within 7 days of the answer). Combines with
+    /// `outcome`, `limit` and `offset`; another value is ignored.
+    pub filter: Option<String>,
     /// Events per page, 1 to 100 (default 25).
     pub limit: Option<u32>,
     /// Events to skip.
     pub offset: Option<u32>,
+}
+
+/// Query for `GET /automations/:id/results`
+/// (see [`crate::resources::Automations::results`]). Every field is
+/// optional.
+#[derive(Debug, Clone, Default)]
+pub struct AutomationResultsParams {
+    /// `"7d"`, `"30d"` (default) or `"all"` (since the automation was made).
+    /// Another value is a `400 validation_error`.
+    pub period: Option<String>,
+    /// An IANA time zone such as `"Europe/Amsterdam"` (default UTC): the
+    /// days of `series` are counted in it. An unknown zone falls back to
+    /// UTC; the answer's `time_zone` says which one was used.
+    pub time_zone: Option<String>,
 }
 
 /// Body for `POST /automations`
@@ -922,11 +962,19 @@ pub struct CreateAutomationParams {
     /// the workspace publishes on the automation's channel) or `any` (every
     /// post); `keywords` up to 20 of 60 characters, required
     /// unless `match` is `any`; `match` `word` (default), `contains` or
-    /// `any`.
+    /// `any`. `word`: the keyword as a whole word, in the forms people write
+    /// it: capitals, accents and fancy letters, longer letter runs
+    /// ("guideee"), one common ending (-s, and -es, -ies, -ie, -y, -ey, -je,
+    /// -jes, -tje, -tjes when 4 or more letters stay) and the singular of a
+    /// plural keyword (LINKS catches "link"; NEWS does not catch "new").
+    /// Never part of another word ("linkedin" does not match "link"), no
+    /// typos. `contains` = anywhere in the text, `any` = every message, no
+    /// keywords needed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Value>,
-    /// Required: `json!({"dm": {"text": "..."}})` (max 1000 characters) plus
-    /// an optional `"public_reply": {"enabled": true, "variations": [...]}`
+    /// Required: `json!({"dm": {"text": "..."}})` (max 1000 characters, 640
+    /// with a `button`) plus an optional `"public_reply": {"enabled": true,
+    /// "variations": [...]}`
     /// (comment kind only, up to 10 variations of 300 characters) and an
     /// optional `"follow_gate": {"enabled": true, "first_message": {"text":
     /// "...", "button": "..."}, "not_following": {"text": "...", "button":
@@ -949,7 +997,8 @@ pub struct CreateAutomationParams {
     /// 23) after the answer (the `dm` text) went out. `text` is required
     /// when it is on (max 1000 characters, 640 with a `button`); `button` is
     /// an optional link button (`title` 1 to 20 characters, `url` an
-    /// `https://` or `http://` address of up to 2000). Meta allows an
+    /// `https://` or `http://` address of up to 2000; only an `https://`
+    /// button counts taps). Meta allows an
     /// automatic message only within 24 hours after the person's last DM,
     /// button tap or quick reply; the comment and the private reply do not
     /// open that window. So on an Instagram comment with Follow first off
@@ -967,7 +1016,33 @@ pub struct CreateAutomationParams {
     /// `actions.follow_up` (`enabled`, `text`, `delay_hours`, `button` or
     /// null, `tap` filled in on Instagram and null on Facebook; the whole
     /// follow-up is null on X) and `stats.follow_ups_sent` /
-    /// `stats.follow_ups_skipped`.
+    /// `stats.follow_ups_skipped`. The follow-up's `button` counts taps
+    /// the same way as `dm.button` (`stats.follow_up_clicks`).
+    ///
+    /// An optional `"dm": {"text": "...", "button": {"title": "...", "url":
+    /// "https://..."}}`: a link button under the DM, Instagram and Facebook
+    /// (`title` 1 to 20 characters, `url` an `https://` address of up to
+    /// 900; an `http://` address is a `400 validation_error`, and the
+    /// response carries the parsed address, so a space becomes `%20`). With
+    /// a button the DM text holds 640 characters (else
+    /// 1000). Instagram shows it on every answer (the private reply to a
+    /// comment, a DM answer, the link after Follow first or the tap step);
+    /// Facebook shows it on a DM answer in Messenger, and a Facebook comment
+    /// answer carries the address on its own line under the text instead
+    /// (that one is not counted). A tap opens a short link on OmniSocials
+    /// that counts it and forwards to `url`; it works for 60 days after the
+    /// DM and while the organisation has a plan, and a link checker never
+    /// counts. The follow-up's button is counted the same way when its `url`
+    /// starts with `https://`. A link written in the DM text itself is
+    /// never rewritten or counted. X has no buttons in DMs: a
+    /// button there is a `400 dm_button_not_supported` (`null` is fine).
+    /// The response carries `actions.dm.button` (`{title, url}` or null,
+    /// always null on X) and the stats `linked` (answers sent with a counted
+    /// button), `clicked` (those buttons tapped, the first tap per answer),
+    /// `follow_up_clicks` and `answered` (people who wrote back within 7
+    /// days of the answer). `dm.button` is for `automations().create` and
+    /// `update` only: a post's `comment_dm_automation` does not take it
+    /// (the server drops it there).
     pub actions: Value,
     /// `json!({"max_sends": 500, "stop_at": "2026-12-31T00:00:00Z"})`, both
     /// optional.
@@ -1013,7 +1088,9 @@ pub struct UpdateAutomationParams {
     /// `null` turns it off. `follow_up` merges the same way: keys left out
     /// keep their value, `tap` merges key by key, `"button": null` removes
     /// the button, and `null`, `false` or `{"enabled": false}` turns it off
-    /// and keeps the texts.
+    /// and keeps the texts. `dm.button`: left out keeps the stored button,
+    /// `null` removes it, a new object replaces it (send `title` and `url`
+    /// together); on X it is a `400 dm_button_not_supported`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Value>,
     /// Merged into the stored limits (see

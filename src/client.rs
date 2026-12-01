@@ -256,7 +256,7 @@ impl Client {
     }
 
     /// Comment-to-DM automations: list, get, create, update, delete,
-    /// list_events.
+    /// list_events, results, event_story.
     pub fn automations(&self) -> Automations<'_> {
         Automations { client: self }
     }
