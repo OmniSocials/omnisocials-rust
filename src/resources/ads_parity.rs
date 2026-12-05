@@ -1128,7 +1128,8 @@ impl AdGoogle<'_> {
     }
 
     /// `GET /ads/google/keywords` (`external_campaign_id`,
-    /// `external_ad_set_id`).
+    /// `external_ad_set_id`). Also for a Microsoft Advertising ad account
+    /// (the ad set id as the tree gives it, campaign-adgroup).
     pub async fn keywords<Q: Serialize>(&self, query: Q) -> Result<Value, Error> {
         self.read("keywords", query).await
     }
@@ -1155,7 +1156,7 @@ impl AdGoogle<'_> {
         self.read("ad-schedule", query).await
     }
 
-    /// `GET /ads/google/labels`.
+    /// `GET /ads/google/labels`, also of a Microsoft Advertising ad account.
     pub async fn labels<Q: Serialize>(&self, query: Q) -> Result<Value, Error> {
         self.read("labels", query).await
     }

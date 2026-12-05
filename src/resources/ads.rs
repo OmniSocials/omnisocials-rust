@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::types::{
     AdDraftParams, AttachAdDraftAccountParams, BoostPostMultiParams, BoostPostParams,
     KeywordMetricsParams, KeywordResearchParams, LaunchAdDraftParams, ListAdCampaignsParams,
-    UpdateAdCampaignParams,
+    ListAdCreativesParams, MakeAdCreativesParams, UpdateAdCampaignParams,
 };
 
 /// `client.ads()`: boost a published post or create a new ad on Meta,
@@ -70,6 +70,23 @@ pub struct AdDrafts<'a> {
     pub(crate) client: &'a Client,
 }
 
+/// `client.ads().creatives()`: Ads > Creatives. The ad types with an example
+/// of each, making 3 versions of one type in the workspace's brand, and
+/// reading the made versions.
+///
+/// A make costs credits (1 per version, 3 per make), so
+/// [`make`](AdCreatives::make) is retried after a 429 only, never after a
+/// 5xx or a connection error: read the batch with
+/// [`list`](AdCreatives::list) (`batch_id`) to see whether it started. Every
+/// made file is also in the media Library; put `media.url` in an ad of
+/// [`AdDrafts::create`]. Facts are never made up: a customer name, a quote,
+/// a number, a price or a deadline only comes from the brief, the brand kit
+/// or the workspace's posts, and a missing one shows as a `[placeholder]`.
+#[derive(Debug, Clone, Copy)]
+pub struct AdCreatives<'a> {
+    pub(crate) client: &'a Client,
+}
+
 fn campaign_path(id: &str) -> String {
     format!("/ads/campaigns/{}", encode_path_segment(id))
 }
@@ -78,11 +95,20 @@ fn draft_path(group_id: &str) -> String {
     format!("/ads/drafts/{}", encode_path_segment(group_id))
 }
 
+fn creative_path(id: &str) -> String {
+    format!("/ads/creatives/{}", encode_path_segment(id))
+}
+
 impl<'a> Ads<'a> {
     /// "Create an ad" drafts: defaults, create, get, update, delete,
     /// attach_account, launch.
     pub fn drafts(&self) -> AdDrafts<'a> {
         AdDrafts { client: self.client }
+    }
+
+    /// Ads > Creatives: types, make (costs credits), list, get, delete.
+    pub fn creatives(&self) -> AdCreatives<'a> {
+        AdCreatives { client: self.client }
     }
 
     /// Campaigns, ad sets and ads as the network has them, and the import of
@@ -352,7 +378,13 @@ impl<'a> Ads<'a> {
     /// `GET /ads/overview` - accounts, campaigns per status and the totals.
     /// `totals.spend` is `null` when the campaigns use more than one
     /// currency: read `totals_by_currency` (`currency`, `spend`,
-    /// `impressions`, `clicks` per currency) then. Requires `ads:read`.
+    /// `impressions`, `clicks` per currency, as the networks report it)
+    /// then. `totals_converted` (`currency`, `spend`, `unconverted`) is the
+    /// spend of every currency in `display_currency`: each day's spend at
+    /// that day's ECB euro reference rate; spend in a currency without an
+    /// ECB rate stays in `unconverted` (its own units) and is not in
+    /// `spend`. Both are `null` when no currency is known. Requires
+    /// `ads:read`.
     pub async fn overview(&self) -> Result<Value, Error> {
         self.client.get("/ads/overview", Vec::new()).await
     }
@@ -488,5 +520,82 @@ impl AdDrafts<'_> {
                 Retry::RateLimit,
             )
             .await
+    }
+}
+
+impl AdCreatives<'_> {
+    /// `GET /ads/creatives/types` - the ad types you can make, each with one
+    /// example made for a made-up brand (`items`, media urls absolute), the
+    /// word lists (`taxonomy`), what a make of each type produces (`makes`:
+    /// `asset` image, video or carousel, `ratio`, `needs_picture`, `facts`,
+    /// `cards`), a starting brief per type (`briefs`), why a type cannot be
+    /// made on this server right now (`blocked`, `null` = it can), the brand
+    /// a make uses (`brand`) and the cost of one make (`pricing`:
+    /// `versions_per_make`, `credits_per_version`, `credits_per_make`).
+    /// Requires `ads:read`.
+    pub async fn types(&self) -> Result<Value, Error> {
+        self.client.get("/ads/creatives/types", Vec::new()).await
+    }
+
+    /// `POST /ads/creatives` - make 3 versions of one ad type in the
+    /// workspace's brand from the brief, the brand kit and the recent posts.
+    /// Answers at once (202) with `{"data": {"batch_id", "credits_used",
+    /// "creatives": [...]}}`, the 3 versions in status `making`; read them
+    /// with [`list`](AdCreatives::list) (`batch_id`) until each is `ready`
+    /// (usually 10 to 30 seconds) or `failed` (its credit is given back).
+    /// Every made file is also in the media Library.
+    ///
+    /// It COSTS CREDITS: 1 per version, 3 per make, from the organisation's
+    /// balance. Errors: `400 invalid_ad_type`, `402 insufficient_credits`,
+    /// `429 too_many_makes` (20 makes an hour per workspace), `503
+    /// copy_not_configured`, `pictures_not_configured` or `queue_failed`
+    /// (nothing charged). Not retried after a 5xx or a connection error
+    /// (only a 429): read the batch with [`list`](AdCreatives::list) to see
+    /// whether it started. Requires `ads:write` and the `manage_ads`
+    /// permission.
+    pub async fn make(&self, params: MakeAdCreativesParams) -> Result<Value, Error> {
+        self.client
+            .send_json(Method::POST, "/ads/creatives", &params, Retry::RateLimit)
+            .await
+    }
+
+    /// `GET /ads/creatives` - the made versions of the workspace (by a person
+    /// or through the API), newest first, 30 at a time (`limit` up to 60).
+    /// `batch_id` gives the 3 versions of one make; `before` (a `created_at`,
+    /// the answer's `next_before`) the next page. Answers `{"data":
+    /// {"creatives": [...], "next_before": ...}}`. Each version has `id`,
+    /// `batch_id`, `version`, `ad_type`, `type_name`, `example_id`, `status`
+    /// (`making`, `ready` or `failed`), `asset`, `media` (`null` until ready:
+    /// `kind`, `url`, `width`, `height`, `duration_s`, `poster_url`, `cards`,
+    /// `library_ids`), `ad_text` (`primary_text`, `headline`), `brief`,
+    /// `error` (`code`, `message`), `credits`, `source` and `created_at`.
+    /// Requires `ads:read`.
+    pub async fn list(&self, params: ListAdCreativesParams) -> Result<Value, Error> {
+        let mut query = Vec::new();
+        if let Some(batch_id) = params.batch_id {
+            query.push(("batch_id", batch_id));
+        }
+        if let Some(limit) = params.limit {
+            query.push(("limit", limit.to_string()));
+        }
+        if let Some(before) = params.before {
+            query.push(("before", before));
+        }
+        self.client.get("/ads/creatives", query).await
+    }
+
+    /// `GET /ads/creatives/:id` - one made version (`404 not_found`).
+    /// Requires `ads:read`.
+    pub async fn get(&self, id: &str) -> Result<Value, Error> {
+        self.client.get(&creative_path(id), Vec::new()).await
+    }
+
+    /// `DELETE /ads/creatives/:id` - take a made version out of the list
+    /// (`{"data": {"removed": true}}`). Its files stay in the media Library,
+    /// and an ad that uses it keeps it. A version that is still `making`
+    /// cannot be removed. Requires `ads:write` and the `manage_ads`
+    /// permission.
+    pub async fn delete(&self, id: &str) -> Result<Value, Error> {
+        self.client.delete(&creative_path(id)).await
     }
 }

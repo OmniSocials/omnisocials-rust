@@ -797,6 +797,11 @@ pub struct UpdateHashtagSetParams {
 // ─── Analytics ───────────────────────────────────────────────────────────────
 
 /// Query for `GET /analytics/overview`.
+///
+/// The overview counts the posts published in the period, each with its
+/// latest numbers, on the calendar days of `timezone`. `"30d"` is today and
+/// the 29 days before it. A range longer than 731 days is a 400
+/// `invalid_date_range`.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyticsOverviewParams {
     /// Named period, e.g. `"7d"`, `"30d"`, `"90d"`.
@@ -807,8 +812,16 @@ pub struct AnalyticsOverviewParams {
     pub end_date: Option<String>,
     /// Only the post numbers of the posts with this tag: a tag id or name,
     /// comma separated for any of several. Account numbers stay those of
-    /// the whole account.
+    /// the whole account. A tag filter leaves posts made outside
+    /// OmniSocials out.
     pub tag: Option<String>,
+    /// IANA time zone whose calendar days the period uses, e.g.
+    /// `"Europe/Amsterdam"`. Default: the workspace's time zone, else UTC.
+    /// An unknown name is a 400 `invalid_timezone`.
+    pub timezone: Option<String>,
+    /// Count posts made outside OmniSocials (default `true`). `Some(false)`
+    /// counts only posts made in OmniSocials.
+    pub include_outside_posts: Option<bool>,
 }
 
 /// Query for `GET /analytics/accounts`.
@@ -1127,8 +1140,8 @@ pub struct ListAdCampaignsParams {
     /// `"draft"`, `"pending_review"`, `"active"`, `"rejected"`, `"paused"`,
     /// `"completed"` or `"error"`.
     pub status: Option<String>,
-    /// `"meta"`, `"pinterest"`, `"tiktok"`, `"linkedin"`, `"x"` or
-    /// `"google"`.
+    /// `"meta"`, `"pinterest"`, `"tiktok"`, `"linkedin"`, `"x"`, `"google"`,
+    /// `"reddit"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
     pub platform: Option<String>,
     /// `"campaign"` or `"boost"`.
     pub campaign_type: Option<String>,
@@ -1261,7 +1274,9 @@ pub struct UpdateAdCampaignParams {
     /// `400 settings_locked`: make a copy with
     /// [`crate::resources::Ads::duplicate`]): `optimization` (`conversion`,
     /// `bidding`, `attribution`), `messaging`, `calls`, `lead_form_id`,
-    /// `google` (`kind`, `search`, `performance_max`) and `meta`
+    /// `google` (`kind`, `search`, `performance_max`), `microsoft` (`kind`
+    /// `"audience"` or `"search"`, and for search `search` with `keywords`,
+    /// `negative_keywords` and `search_partners`) and `meta`
     /// (`budget_level`). `capabilities` lists the keys per network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Value>,
@@ -1315,7 +1330,7 @@ pub struct KeywordMetricsParams {
 #[serde(untagged)]
 pub enum AdDraftPlatform {
     /// A network key: `"meta"`, `"pinterest"`, `"tiktok"`, `"linkedin"`,
-    /// `"x"` or `"google"`.
+    /// `"x"`, `"google"`, `"reddit"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
     Key(String),
     /// A network with its own daily amount or ad account.
     Detailed {
@@ -1376,6 +1391,8 @@ pub struct AdDraftTargeting {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placements: Option<String>,
     /// LinkedIn's EU statement: `"NOT_POLITICAL"` or `"POLITICAL"`.
+    /// Microsoft takes no political ads: `"POLITICAL"` answers
+    /// `microsoft_political_ads_not_allowed` there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub political_intent: Option<String>,
     /// Meta's special ad categories (housing, employment, financial
@@ -1465,8 +1482,10 @@ pub struct AdDraftAd {
     /// `headlines`, `creative_features`, `media_ref`, `partnership`; TikTok:
     /// `spark_auth_code`, `lead_form_id`, `media_ref`; LinkedIn and
     /// Pinterest: `lead_form_id`; X: `media_ref`; Google: `business_name`,
-    /// `logo`, `responsive_search_ad` (`capabilities` lists them as
-    /// `ad_fields`).
+    /// `logo`, `responsive_search_ad`; Microsoft: `business_name` (required
+    /// on Audience ads), `long_headline`, `logo` (square, 128 px or more),
+    /// `responsive_search_ad` (a Search campaign); OpenAI (ChatGPT):
+    /// `context_hints` (`capabilities` lists them as `ad_fields`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<Value>,
     /// Extra files per placement (Meta Stories and Reels).
@@ -1528,6 +1547,37 @@ pub struct LaunchAdDraftParams {
     /// The daily amount per campaign id, as the person confirmed it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_budget_amounts: Option<HashMap<String, f64>>,
+}
+
+/// Body for `POST /ads/creatives` (see
+/// [`crate::resources::AdCreatives::make`]). A make costs 1 credit per
+/// version (3 per make).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MakeAdCreativesParams {
+    /// The ad type, a key of `makes` in `GET /ads/creatives/types` (for
+    /// example `"testimonial"`).
+    pub ad_type: String,
+    /// What the ad should say, at most 1,500 characters. Start from
+    /// `briefs[ad_type]`; for the fact types fill in its lines. Facts are
+    /// never made up: a missing one shows as a `[placeholder]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// The example the make follows (an `items[].id` of the same type);
+    /// `None` = the type's own example.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example_id: Option<String>,
+}
+
+/// Query for `GET /ads/creatives` (see
+/// [`crate::resources::AdCreatives::list`]). Every field is optional.
+#[derive(Debug, Clone, Default)]
+pub struct ListAdCreativesParams {
+    /// The 3 versions of one make (the `batch_id` of the make).
+    pub batch_id: Option<String>,
+    /// Versions per page, 1 to 60 (default 30).
+    pub limit: Option<u32>,
+    /// A `created_at`: the next page (the answer's `next_before`).
+    pub before: Option<String>,
 }
 
 // ─── Inbox ───────────────────────────────────────────────────────────────────

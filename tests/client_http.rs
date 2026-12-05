@@ -742,6 +742,109 @@ async fn ads_list_builds_the_query_and_encodes_ids() {
     assert_eq!(request_line(&captured[1]), "DELETE /ads/drafts/g%201%2Fx HTTP/1.1");
 }
 
+// ─── Ads > Creatives ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn ads_creatives_send_the_right_requests() {
+    let made = r#"{"data":{"batch_id":"b-1","credits_used":3,"creatives":[{"id":"c-1","batch_id":"b-1","version":1,"ad_type":"testimonial","status":"making","media":null}]}}"#;
+    let ready = r#"{"data":{"id":"c-1","status":"ready","asset":"carousel","media":{"kind":"carousel","url":"https://cdn.example.com/c1.png","width":1080,"height":1350,"cards":[{"url":"https://cdn.example.com/c1.png","width":1080,"height":1350,"library_id":"lib-1"}],"library_ids":["lib-1"]},"ad_text":{"primary_text":"Hi","headline":"Plan"}}}"#;
+    let (base_url, handle) = spawn_stub(vec![
+        http_response(200, "OK", &[], r#"{"data":{"makes":{"testimonial":{"asset":"image","ratio":"4:5","needs_picture":true,"facts":true,"cards":null}},"pricing":{"credits_per_make":3}}}"#),
+        http_response(202, "Accepted", &[], made),
+        http_response(200, "OK", &[], r#"{"data":{"creatives":[],"next_before":null}}"#),
+        http_response(200, "OK", &[], r#"{"data":{"creatives":[],"next_before":null}}"#),
+        http_response(200, "OK", &[], ready),
+        http_response(200, "OK", &[], r#"{"data":{"removed":true}}"#),
+    ]);
+    let client = client_for(&base_url, 0);
+    let creatives = client.ads().creatives();
+
+    let types = creatives.types().await.unwrap();
+    assert_eq!(types["data"]["makes"]["testimonial"]["facts"], true);
+    assert_eq!(types["data"]["pricing"]["credits_per_make"], 3);
+    let started = creatives
+        .make(omnisocials::MakeAdCreativesParams {
+            ad_type: "testimonial".into(),
+            brief: Some("Customer: Sanne".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(started["data"]["creatives"][0]["status"], "making");
+    assert!(started["data"]["creatives"][0]["media"].is_null());
+    creatives
+        .list(omnisocials::ListAdCreativesParams {
+            batch_id: Some("b-1".into()),
+            limit: Some(60),
+            before: Some("2026-12-01T10:00:00.000Z".into()),
+        })
+        .await
+        .unwrap();
+    creatives.list(Default::default()).await.unwrap();
+    let one = creatives.get("c 1/x").await.unwrap();
+    assert_eq!(one["data"]["media"]["cards"][0]["library_id"], "lib-1");
+    let removed = creatives.delete("c-1").await.unwrap();
+    assert_eq!(removed["data"]["removed"], true);
+
+    let captured = handle.join().unwrap();
+    assert_eq!(request_line(&captured[0]), "GET /ads/creatives/types HTTP/1.1");
+    assert_eq!(request_line(&captured[1]), "POST /ads/creatives HTTP/1.1");
+    assert_eq!(
+        request_body(&captured[1]),
+        serde_json::json!({"ad_type": "testimonial", "brief": "Customer: Sanne"})
+    );
+    assert_eq!(
+        request_line(&captured[2]),
+        "GET /ads/creatives?batch_id=b-1&limit=60&before=2026-12-01T10%3A00%3A00.000Z HTTP/1.1"
+    );
+    assert_eq!(request_line(&captured[3]), "GET /ads/creatives HTTP/1.1");
+    assert_eq!(request_line(&captured[4]), "GET /ads/creatives/c%201%2Fx HTTP/1.1");
+    assert_eq!(request_line(&captured[5]), "DELETE /ads/creatives/c-1 HTTP/1.1");
+}
+
+// A make costs credits and may have started when the API answers 5xx, so it
+// is sent exactly once (the follow-up health check takes the spare answer);
+// a 429 is retried, and a read is retried after a 502.
+#[tokio::test]
+async fn ads_creatives_make_is_sent_once_after_a_502_and_retried_after_a_429() {
+    let (base_url, handle) = spawn_stub(vec![
+        http_response(502, "Bad Gateway", &[("Retry-After", "0")], r#"{"error":{"code":"bad_gateway","message":"upstream"}}"#),
+        http_response(200, "OK", &[], r#"{"status":"ok"}"#),
+        http_response(429, "Too Many Requests", &[("Retry-After", "0")], r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#),
+        http_response(202, "Accepted", &[], r#"{"data":{"batch_id":"b-1","credits_used":3,"creatives":[]}}"#),
+        http_response(502, "Bad Gateway", &[("Retry-After", "0")], r#"{"error":{"code":"bad_gateway","message":"upstream"}}"#),
+        http_response(200, "OK", &[], r#"{"data":{"creatives":[],"next_before":null}}"#),
+    ]);
+    let client = client_for(&base_url, 2);
+    let creatives = client.ads().creatives();
+    let params = || omnisocials::MakeAdCreativesParams { ad_type: "offer".into(), ..Default::default() };
+
+    let err = creatives.make(params()).await.unwrap_err();
+    assert!(matches!(err, Error::Server { status: 502, .. }), "{err:?}");
+    client.health().await.unwrap();
+    let started = creatives.make(params()).await.unwrap();
+    assert_eq!(started["data"]["credits_used"], 3);
+    creatives.list(Default::default()).await.unwrap();
+
+    let lines: Vec<String> = handle
+        .join()
+        .unwrap()
+        .iter()
+        .map(|raw| request_line(raw).to_owned())
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "POST /ads/creatives HTTP/1.1",
+            "GET /health HTTP/1.1",
+            "POST /ads/creatives HTTP/1.1",
+            "POST /ads/creatives HTTP/1.1",
+            "GET /ads/creatives HTTP/1.1",
+            "GET /ads/creatives HTTP/1.1",
+        ]
+    );
+}
+
 // ─── Ads API parity (2026-11-05) ──────────────────────────────────────────────
 
 #[tokio::test]

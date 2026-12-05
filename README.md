@@ -802,22 +802,34 @@ An X account also carries `x_statistics` (`posts`, `followers`, `post_schedule`,
 ```rust
 use omnisocials::{AccountAnalyticsParams, AnalyticsOverviewParams};
 
-// One post's latest per-platform metrics
+// One post: every metric per platform, and the numbers of the post page
 let stats = client.analytics().post("post_id").await?;
 println!("{:?}", stats["data"]["platforms"]["instagram"]["metrics"]);
+println!("{} views after {} checks", stats["data"]["totals"]["views"], stats["data"]["checks"]);
+for check in stats["data"]["series"].as_array().into_iter().flatten() {
+    println!("{} {} {}", check["checked_at"], check["views"], check["likes"]);
+}
 
 // Batch: up to 100 posts in one call
 let batch = client.analytics().posts(&["id1", "id2", "id3"]).await?;
 
-// Workspace-wide overview
+// Workspace-wide overview: the numbers of the Analytics page
 let overview = client.analytics().overview(AnalyticsOverviewParams {
-    period: Some("30d".into()),
+    period: Some("30d".into()),                  // today and the 29 days before it
+    timezone: Some("Europe/Amsterdam".into()),   // the days of this time zone (default: the workspace's)
+    include_outside_posts: Some(false),          // only posts made in OmniSocials (default: true)
     ..Default::default()
 }).await?;
+let data = &overview["data"];
 println!(
-    "{} impressions, {} engagements",
-    overview["data"]["total_impressions"], overview["data"]["total_engagements"]
+    "{} impressions ({} the period before), {} engagements",
+    data["totals"]["impressions"],
+    data["previous_period"]["totals"]["impressions"],
+    data["totals"]["engagements"]
 );
+for post in data["top_posts"].as_array().into_iter().flatten() {
+    println!("{} {}", post["impressions"], post["app_url"]);
+}
 
 // Account-level stats (followers etc)
 let account_stats = client.analytics().accounts(AccountAnalyticsParams {
@@ -825,6 +837,10 @@ let account_stats = client.analytics().accounts(AccountAnalyticsParams {
     ..Default::default()
 }).await?;
 ```
+
+`analytics().post()` also gives the numbers of the post page in the app: `post` (the caption's first line, type, publish time, `app_url`; `null` when the id is not a post of your workspace), `totals` and `platform_totals` (views, likes, comments, shares, engagements, engagement rate), `checks`, `last_checked_at` and `series` (one entry per check, oldest first, the newest 200; the last entry equals `totals`). Per channel part the highest value of every check counts, and the rate counts only the channels that report views and leaves out `blocked_platforms` (views held back for a missing permission: unknown, not 0). `platforms` still holds the latest stored metrics per platform. The bulk `analytics().posts()` does not carry these fields.
+
+The overview counts the posts published in the period, each with its latest numbers, on the calendar days of the time zone. Posts made outside OmniSocials count unless `include_outside_posts` is `Some(false)`; a `tag` filter always leaves them out. Besides the totals it returns `previous_period` (the same number of days just before), `followers`, `series` (one entry per day) and `top_posts` (at most 5, most impressions first). An unknown time zone is an `Error::Validation` with code `invalid_timezone`; a range longer than 731 days is one with `invalid_date_range`.
 
 ### Best times to post
 
@@ -1085,9 +1101,9 @@ Without `source` the list reads the Pinterest catalog (with `price`, `currency`,
 
 ## Ads
 
-Boost a published post or create a new ad on Meta, Pinterest, TikTok, LinkedIn, X and Google. Boosts and new ads are drafts: your code writes the draft, and the person who pays sees the amount and starts the ad in OmniSocials from the draft's `review_url`. A key starts and raises spend itself only with the opt-in **Start ads** switch (scope `ads:spend`). Without it `ads().activate`, `ads().activate_multi`, `ads().resume`, `ads().drafts().launch`, a budget raise or any change of a campaign that reached the network through `ads().update`, and the calls of the groups below that switch something on or raise a budget answer `403 start_in_app` (`Error::PermissionDenied`), and the error message names the page where the person does it. Google (`api_draft_only` of `ads().capabilities()`) always stops at the draft, also with `ads:spend`. `ads().pause` and `ads().delete` stay open, except on the networks in `api_stop_in_app` (Google), where a campaign that reached the network also answers `403 start_in_app`. Only a paused campaign resumes (`409 not_paused`). The calls that start or raise spend repeat the amount (`confirm_budget_amount`) and are not retried after a 5xx or a connection error, only after a 429.
+Boost a published post or create a new ad on Meta, Pinterest, TikTok, LinkedIn, X and Google. Boosts and new ads are drafts: your code writes the draft, and the person who pays sees the amount and starts the ad in OmniSocials from the draft's `review_url`. A key starts and raises spend itself only with the opt-in **Start ads** switch (scope `ads:spend`). Without it `ads().activate`, `ads().activate_multi`, `ads().resume`, `ads().drafts().launch`, a budget raise or any change of a campaign that reached the network through `ads().update`, and the calls of the groups below that switch something on or raise a budget answer `403 start_in_app` (`Error::PermissionDenied`), and the error message names the page where the person does it. Google (`api_draft_only` of `ads().capabilities()`) always stops at the draft, also with `ads:spend`. `ads().pause` and `ads().delete` stay open, except on the networks in `api_stop_in_app` (Google), where a campaign that reached the network also answers `403 start_in_app`. Only a paused campaign resumes (`409 not_paused`). A draft that a person sent to the workspace's client for approval in OmniSocials carries `client_approval` (the client's answer: `waiting`, `approved`, `changes` with their `note`, or `cancelled`); while it waits, the launch answers `409 waiting_for_client`. A client of the organisation reads no leads, lead forms, ad comments or other people's details in Ads (`403 client_personal_data`). The calls that start or raise spend repeat the amount (`confirm_budget_amount`) and are not retried after a 5xx or a connection error, only after a 429.
 
-The `ads:read` and `ads:write` scopes are opt-in: create the API key with **Ads** switched on (Settings, API). A key without them gets `Error::PermissionDenied` with code `insufficient_scope`. `ads:spend` is the **Start ads** switch under it, offered only to a person with `manage_ads`. Ad accounts are connected and picked in the OmniSocials dashboard. Budgets are in major units (10 = 10 EUR) in the ad account's currency: a draft whose `budget.currency` differs from the attached ad account's currency answers `400 currency_mismatch`. Ads errors may carry `param`, the field at fault: read it from the error's `body` (`body["error"]["param"]`). Campaign and ad account ids are strings (`"12"`), as the API sends them and like every other id in this crate. A campaign carries `createdAt` and `updatedAt` in camelCase; an ad account carries `created_at`. In `overview()`, `totals.spend` is `null` when the campaigns use more than one currency: read `totals_by_currency`.
+The `ads:read` and `ads:write` scopes are opt-in: create the API key with **Ads** switched on (Settings, API). A key without them gets `Error::PermissionDenied` with code `insufficient_scope`. `ads:spend` is the **Start ads** switch under it, offered only to a person with `manage_ads`. Ad accounts are connected and picked in the OmniSocials dashboard. Budgets are in major units (10 = 10 EUR) in the ad account's currency: a draft whose `budget.currency` differs from the attached ad account's currency answers `400 currency_mismatch`. Ads errors may carry `param`, the field at fault: read it from the error's `body` (`body["error"]["param"]`). Campaign and ad account ids are strings (`"12"`), as the API sends them and like every other id in this crate. A campaign carries `createdAt` and `updatedAt` in camelCase; an ad account carries `created_at`. In `overview()`, `totals.spend` is `null` when the campaigns use more than one currency: read `totals_by_currency`, or `totals_converted` for the spend of every currency in `display_currency` at the ECB rate of each day. Spend in a currency without an ECB rate stays in `totals_converted.unconverted` and is not in its `spend`.
 
 ### Create an ad (a draft the person starts)
 
@@ -1133,6 +1149,38 @@ println!("Check and start your ad: {}", draft["data"]["review_url"]);
 With a key that has `ads:spend`, `client.ads().drafts().launch(group_id, LaunchAdDraftParams { confirm_budget_amount: Some(10.0), ..Default::default() })` (`group_id` from `draft["data"]["group_id"]`) starts the draft after the person agreed to the amount; Google is skipped with code `start_in_app`. Without `ads:spend` the call answers `403 start_in_app`.
 
 A draft needs no ad account; `client.ads().drafts().attach_account(group_id, AttachAdDraftAccountParams { platform, ad_account_id })` sets one, and `campaigns[].readiness` says what still stops a network. `drafts().update` replaces the draft with the full body (`PUT`). On Meta an ad can carry a second upright 9:16 file for Stories and Reels: `placement_media: Some(AdPlacementMedia { stories_reels: Some(AdMediaFile { .. }) })`.
+
+### Ad creatives (make ads in your brand)
+
+`client.ads().creatives()` makes 3 versions of one ad type (Customer story, Comparison, One number, Offer, How-to and more) in the workspace's brand. `types()` lists the ad types with an example of each, what a make produces (`makes`), a starting brief per type (`briefs`) and the cost (`pricing`). A make costs 1 credit per version (3 per make; `402 insufficient_credits` when the balance is too low, at most 20 makes an hour) and answers at once with the 3 versions in status `making`. Facts are never made up: a name, a quote, a number or a price only comes from your brief, the brand kit or your posts, else the version shows a `[placeholder]`. `make` is not retried after a 5xx or a connection error, only after a 429: read the batch with `list` to see whether it started. Needs `ads:read` to read and `ads:write` plus the `manage_ads` permission to make or remove.
+
+```rust
+use omnisocials::{ListAdCreativesParams, MakeAdCreativesParams};
+
+let creatives = client.ads().creatives();
+let types = creatives.types().await?;
+println!("{} {}", types["data"]["makes"]["testimonial"], types["data"]["pricing"]);
+
+let made = creatives.make(MakeAdCreativesParams {
+    ad_type: "testimonial".into(),
+    brief: Some("Customer: Sanne, Bakery Jansen. Quote: \"Planning takes me 10 minutes a week now.\"".into()),
+    ..Default::default()
+}).await?;
+
+// Each version is ready in about 10 to 30 seconds (a failed one gives its credit back).
+let batch = creatives.list(ListAdCreativesParams {
+    batch_id: made["data"]["batch_id"].as_str().map(String::from),
+    ..Default::default()
+}).await?;
+for version in batch["data"]["creatives"].as_array().into_iter().flatten() {
+    if version["status"] == "ready" {
+        // Also in the media Library: use the url in an ad of drafts().create.
+        println!("{} {}", version["media"]["url"], version["ad_text"]["primary_text"]);
+    }
+}
+```
+
+`creatives().get(id)` reads one version; `creatives().delete(id)` takes it out of the list (its files stay in the media Library; a version that is still `making` cannot be removed).
 
 ### Boost a post
 

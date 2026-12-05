@@ -11,7 +11,10 @@ pub struct Analytics<'a> {
 }
 
 impl Analytics<'_> {
-    /// `GET /analytics/posts/:id` - latest per-platform metrics for one post.
+    /// `GET /analytics/posts/:id` - latest per-platform metrics for one post
+    /// (`platforms`), and the numbers of the post page in the app: `post`,
+    /// `totals`, `platform_totals`, `blocked_platforms`, `checks`,
+    /// `last_checked_at` and `series` (one entry per check, oldest first).
     pub async fn post(&self, post_id: &str) -> Result<Value, Error> {
         self.client
             .get(
@@ -53,7 +56,11 @@ impl Analytics<'_> {
         self.client.get("/analytics/posts", vec![("ids", ids)]).await
     }
 
-    /// `GET /analytics/overview` - workspace-wide totals for a period.
+    /// `GET /analytics/overview` - the numbers of the Analytics page for a
+    /// period: the old totals and `platform_breakdown`, plus `totals`,
+    /// `previous_period` (the same number of days just before), `followers`,
+    /// `series` (one entry per day), `top_posts` (at most 5, most impressions
+    /// first), `timezone` and `outside_posts_included`.
     pub async fn overview(&self, params: AnalyticsOverviewParams) -> Result<Value, Error> {
         let mut query = Vec::new();
         if let Some(period) = params.period {
@@ -67,6 +74,12 @@ impl Analytics<'_> {
         }
         if let Some(tag) = params.tag {
             query.push(("tag", tag));
+        }
+        if let Some(timezone) = params.timezone {
+            query.push(("timezone", timezone));
+        }
+        if let Some(include_outside_posts) = params.include_outside_posts {
+            query.push(("include_outside_posts", include_outside_posts.to_string()));
         }
         self.client.get("/analytics/overview", query).await
     }

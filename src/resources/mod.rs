@@ -22,7 +22,7 @@ mod tags;
 mod webhooks;
 
 pub use accounts::Accounts;
-pub use ads::{AdDrafts, Ads};
+pub use ads::{AdCreatives, AdDrafts, Ads};
 pub use ads_parity::{
     AdAccounts, AdAudiences, AdBudgetSchedules, AdCampaignAds, AdComments, AdConversions, AdGoogle,
     AdInsights, AdLeadForms, AdLeads, AdMedia, AdObjects, AdPartnership, AdPreviews,
