@@ -13,11 +13,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::resources::Tags;
+use crate::resources::{SavedTexts, Tags};
 use crate::resources::{Credits, FeatureRequests, Limits};
 use crate::resources::{
-    Accounts, Ads, Analytics, ApprovalWorkflows, Audio, Automations, Folders, HashtagSets, Inbox,
-    Locations, Media, Pinterest, Posts, Webhooks,
+    Accounts, Ads, Analytics, ApprovalWorkflows, Audio, Automations, CalendarNotes, Folders,
+    HashtagSets, Inbox, Locations, Media, Pinterest, Posts, Webhooks,
 };
 
 /// Crate version, used in the `User-Agent` header.
@@ -211,6 +211,17 @@ impl Client {
     /// Saved hashtag sets: list, get, create, update, delete.
     pub fn hashtag_sets(&self) -> HashtagSets<'_> {
         HashtagSets { client: self }
+    }
+
+    /// Saved first comments and DMs: list, get, create, update, delete.
+    pub fn saved_texts(&self) -> SavedTexts<'_> {
+        SavedTexts { client: self }
+    }
+
+    /// Calendar notes and manual posts (posts the team makes by hand in a
+    /// network's own app): list, get, create, update, delete.
+    pub fn calendar_notes(&self) -> CalendarNotes<'_> {
+        CalendarNotes { client: self }
     }
 
     /// Post tags: list, create, update, delete, apply. Compare them with

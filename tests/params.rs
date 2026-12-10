@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use omnisocials::{
-    AdBudget, AdDraftAd, AdDraftParams, AdDraftPlatform, AdDraftSchedule, AdDraftTargeting,
+    AdBudget, AdDraftAd, AdDraftAdSet, AdDraftParams, AdDraftPlatform, AdDraftSchedule, AdDraftTargeting,
     AdMediaFile, AdPlacementMedia, BoostPostParams, CheckMediaParams, Content,
     CreateAutomationParams, CreateHashtagSetParams, CreatePostParams, LaunchAdDraftParams,
     MediaEntry, MediaRefs, ReplyParams, UpdateAdCampaignParams, UpdateAutomationParams, UpdateFolderParams,
@@ -488,7 +488,7 @@ fn ad_draft_params_serialize() {
         ],
         budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
         // No days: sent as null, the ad runs until it is stopped.
-        schedule: Some(AdDraftSchedule { duration_days: None }),
+        schedule: Some(AdDraftSchedule { duration_days: None, start_at: None }),
         targeting: AdDraftTargeting { countries: vec!["NL".into()], ..Default::default() },
         ads: vec![AdDraftAd {
             media: vec![AdMediaFile {
@@ -528,6 +528,123 @@ fn ad_draft_params_serialize() {
                 "placement_media": {"stories_reels": {"url": "https://example.com/sale-9x16.mp4", "type": "video"}}
             }]
         })
+    );
+}
+
+#[test]
+fn ad_draft_schedule_start_at_has_three_states() {
+    // Some(Some(..)) sets the planned start.
+    let set = serde_json::to_value(AdDraftSchedule {
+        duration_days: Some(7),
+        start_at: Some(Some("2026-12-10T07:00:00-05:00".into())),
+    })
+    .unwrap();
+    assert_eq!(set, json!({"duration_days": 7, "start_at": "2026-12-10T07:00:00-05:00"}));
+
+    // Some(None) sends null and removes it.
+    let removed = serde_json::to_value(AdDraftSchedule { duration_days: Some(7), start_at: Some(None) }).unwrap();
+    assert_eq!(removed, json!({"duration_days": 7, "start_at": null}));
+
+    // None leaves the key out and keeps the draft's planned start.
+    let kept = serde_json::to_value(AdDraftSchedule { duration_days: Some(7), ..Default::default() }).unwrap();
+    assert_eq!(kept, json!({"duration_days": 7}));
+    assert!(kept.get("start_at").is_none());
+}
+
+#[test]
+fn ad_draft_tracking_tags_is_left_out_unless_set() {
+    let base = || AdDraftParams {
+        objective: "traffic".into(),
+        platforms: vec!["meta".into()],
+        budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
+        ..Default::default()
+    };
+
+    // None leaves the key out: the draft keeps its choice (a new draft: on).
+    let kept = serde_json::to_value(base()).unwrap();
+    assert!(kept.get("tracking_tags").is_none());
+
+    // Some(false) switches the utm tags off for this draft.
+    let off = serde_json::to_value(AdDraftParams { tracking_tags: Some(false), ..base() }).unwrap();
+    assert_eq!(off["tracking_tags"], json!(false));
+}
+
+#[test]
+fn ad_draft_batch_id_is_left_out_unless_set() {
+    let base = || AdDraftParams {
+        objective: "traffic".into(),
+        platforms: vec!["meta".into()],
+        budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
+        ..Default::default()
+    };
+
+    // None leaves the key out: the draft starts a new review.
+    assert!(serde_json::to_value(base()).unwrap().get("batch_id").is_none());
+
+    // Some(id) joins the review of an earlier draft of the task.
+    let joined = serde_json::to_value(AdDraftParams {
+        batch_id: Some("0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b".into()),
+        ..base()
+    })
+    .unwrap();
+    assert_eq!(joined["batch_id"], json!("0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"));
+}
+
+#[test]
+fn ad_draft_ad_sets_serialize_and_leave_the_empty_ads_out() {
+    let ad = |text: &str| AdDraftAd {
+        media: vec![AdMediaFile { url: "https://example.com/a.jpg".into(), r#type: "image".into(), ..Default::default() }],
+        primary_text: text.into(),
+        link: "https://example.com".into(),
+        ..Default::default()
+    };
+    let base = || AdDraftParams {
+        objective: "traffic".into(),
+        platforms: vec!["meta".into()],
+        budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
+        ..Default::default()
+    };
+
+    // None leaves ad_sets out, and an empty flat ads list is left out too.
+    let plain = serde_json::to_value(base()).unwrap();
+    assert!(plain.get("ad_sets").is_none());
+    assert!(plain.get("ads").is_none());
+
+    // The flat form still sends its ads.
+    let flat = serde_json::to_value(AdDraftParams { ads: vec![ad("30% off")], ..base() }).unwrap();
+    assert_eq!(flat["ads"][0]["primary_text"], json!("30% off"));
+
+    // Two ad sets, each with its name, its own amount and one ad.
+    let sets = serde_json::to_value(AdDraftParams {
+        ad_sets: Some(vec![
+            AdDraftAdSet { name: Some("Price".into()), budget_amount: Some(10.0), ads: vec![ad("30% off")], ..Default::default() },
+            AdDraftAdSet {
+                key: Some("5f0c2d1e-0000-4000-8000-000000000002".into()),
+                name: Some("Story".into()),
+                budget_amounts: Some(HashMap::from([("tiktok".to_string(), 20.0)])),
+                ads: vec![ad("How Anna found her coat")],
+                ..Default::default()
+            },
+        ]),
+        ..base()
+    })
+    .unwrap();
+    assert!(sets.get("ads").is_none());
+    assert_eq!(
+        sets["ad_sets"],
+        json!([
+            {
+                "name": "Price",
+                "budget_amount": 10.0,
+                "ads": [{"media": [{"url": "https://example.com/a.jpg", "type": "image"}], "primary_text": "30% off", "link": "https://example.com"}]
+            },
+            {
+                "key": "5f0c2d1e-0000-4000-8000-000000000002",
+                "name": "Story",
+                "budget_amounts": {"tiktok": 20.0},
+                "ads": [{"media": [{"url": "https://example.com/a.jpg", "type": "image"}], "primary_text": "How Anna found her coat", "link": "https://example.com"}]
+            }
+        ])
     );
 }
 

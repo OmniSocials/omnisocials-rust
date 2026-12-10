@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::thread::JoinHandle;
 
 use omnisocials::{
-    AdBudget, AdDraftAd, AdDraftParams, AdDraftSchedule, AdDraftTargeting, AdMediaFile,
+    AdBudget, AdDraftAd, AdDraftParams, AdDraftSchedule, AdDraftTargeting, AdMediaFile, AdSecondChanceParams,
     ApprovePostParams, Client, CreatePostParams, Error, LaunchAdDraftParams,
     ListPinterestProductsParams, ListPostsParams, RejectPostParams, SearchLocationsParams,
     UpdateAdCampaignParams,
@@ -522,7 +522,7 @@ fn draft_params() -> AdDraftParams {
         objective: "traffic".into(),
         platforms: vec!["meta".into()],
         budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
-        schedule: Some(AdDraftSchedule { duration_days: Some(7) }),
+        schedule: Some(AdDraftSchedule { duration_days: Some(7), ..Default::default() }),
         targeting: AdDraftTargeting {
             countries: vec!["NL".into()],
             automatic_audience: Some(true),
@@ -538,6 +538,7 @@ fn draft_params() -> AdDraftParams {
             link: "https://example.com".into(),
             ..Default::default()
         }],
+        ..Default::default()
     }
 }
 
@@ -592,6 +593,82 @@ async fn ads_draft_create_update_launch_and_activate_requests() {
     assert_eq!(request_body(&captured[2]), serde_json::json!({"confirm_budget_amount": 10.0}));
     assert_eq!(request_line(&captured[3]), "POST /ads/campaigns/7/activate HTTP/1.1");
     assert_eq!(request_body(&captured[3]), serde_json::json!({"confirm_budget_amount": 25.0}));
+}
+
+// batch_id (one review for several drafts): create sends it, update never
+// does; the answer's batch_id and batch_review_url read back.
+#[tokio::test]
+async fn ads_draft_batch_id_goes_on_create_only() {
+    let answer = r#"{"data":{"group_id":"g-2","batch_id":"0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b","batch_review_url":"https://app.omnisocials.com/ads/drafts/batch/0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"}}"#;
+    let (base_url, handle) = spawn_stub(vec![
+        http_response(201, "Created", &[], answer),
+        http_response(200, "OK", &[], answer),
+    ]);
+    let client = client_for(&base_url, 0);
+    let params = AdDraftParams { batch_id: Some("0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b".into()), ..draft_params() };
+    let created = client.ads().drafts().create(params.clone()).await.unwrap();
+    assert_eq!(created["data"]["batch_id"], "0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b");
+    assert!(created["data"]["batch_review_url"]
+        .as_str()
+        .unwrap()
+        .ends_with("/ads/drafts/batch/0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"));
+    client.ads().drafts().update("g-2", params).await.unwrap();
+
+    let captured = handle.join().unwrap();
+    assert_eq!(request_body(&captured[0])["batch_id"], "0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b");
+    assert!(request_body(&captured[1]).get("batch_id").is_none());
+}
+
+// Second chance: copies of ads with little spend in a new draft. `None`
+// fields are left out; the draft answer comes back as sent.
+#[tokio::test]
+async fn ads_second_chance_sends_the_ads_and_the_amount() {
+    let answer = r#"{"data":{"group_id":"g-2","status":"draft","second_chance":{"from_campaign_id":"7","from_name":"Spring","ad_count":2,"keep_engagement":true,"originals_paused_at":null},"review_url":"https://app.omnisocials.com/ads/create?group=g-2"}}"#;
+    let (base_url, handle) = spawn_stub(vec![
+        http_response(201, "Created", &[], answer),
+        http_response(201, "Created", &[], answer),
+    ]);
+    let client = client_for(&base_url, 0);
+    let made = client
+        .ads()
+        .second_chance(
+            "7",
+            AdSecondChanceParams {
+                ad_ids: vec!["812".into(), "815".into()],
+                daily_amount: 10.0,
+                keep_engagement: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made["data"]["second_chance"]["ad_count"], 2);
+    assert_eq!(made["data"]["review_url"], "https://app.omnisocials.com/ads/create?group=g-2");
+    client
+        .ads()
+        .second_chance(
+            "7",
+            AdSecondChanceParams {
+                ad_ids: vec!["812".into()],
+                daily_amount: 12.5,
+                start_at: Some("2026-12-12T08:00:00Z".into()),
+                duration_days: Some(7),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let captured = handle.join().unwrap();
+    assert_eq!(request_line(&captured[0]), "POST /ads/campaigns/7/second-chance HTTP/1.1");
+    assert_eq!(
+        request_body(&captured[0]),
+        serde_json::json!({"ad_ids": ["812", "815"], "daily_amount": 10.0, "keep_engagement": true})
+    );
+    assert_eq!(
+        request_body(&captured[1]),
+        serde_json::json!({"ad_ids": ["812"], "daily_amount": 12.5, "start_at": "2026-12-12T08:00:00Z", "duration_days": 7})
+    );
 }
 
 // A call that can start or raise ad spend may have gone through when the API
@@ -850,7 +927,7 @@ async fn ads_creatives_make_is_sent_once_after_a_502_and_retried_after_a_429() {
 #[tokio::test]
 async fn ads_parity_calls_send_the_right_requests() {
     let ok = || http_response(200, "OK", &[], r#"{"data":{}}"#);
-    let (base_url, handle) = spawn_stub((0..24).map(|_| ok()).collect());
+    let (base_url, handle) = spawn_stub((0..30).map(|_| ok()).collect());
     let client = client_for(&base_url, 0);
     let ads = client.ads();
     let none = serde_json::Value::Null;
@@ -891,6 +968,15 @@ async fn ads_parity_calls_send_the_right_requests() {
     ads.reach_frequency().cancel("rf1", "12").await.unwrap();
     ads.budget_schedules().delete("7", "bs-1").await.unwrap();
     ads.google().search_terms(serde_json::json!({"ad_account_id": 12, "limit": 20, "x": none})).await.unwrap();
+    ads.conversions().send_routed(serde_json::json!({"events": [{"event_name": "Purchase", "event_id": "o-1"}]})).await.unwrap();
+    ads.conversions().list_routes().await.unwrap();
+    ads.conversions()
+        .set_route(serde_json::json!({"event_name": "Purchase", "ad_account_id": 12, "destination_id": "px1"}))
+        .await
+        .unwrap();
+    ads.conversions().delete_route("42").await.unwrap();
+    ads.conversions().log(serde_json::json!({"limit": 20, "before": 900})).await.unwrap();
+    ads.conversions().log(()).await.unwrap();
 
     let captured = handle.join().unwrap();
     let expected: Vec<(&str, Option<serde_json::Value>)> = vec![
@@ -918,6 +1004,12 @@ async fn ads_parity_calls_send_the_right_requests() {
         ("DELETE /ads/reach-frequency/rf1?ad_account_id=12 HTTP/1.1", None),
         ("DELETE /ads/campaigns/7/budget-schedules/bs-1 HTTP/1.1", None),
         ("GET /ads/google/search-terms?ad_account_id=12&limit=20 HTTP/1.1", None),
+        ("POST /ads/conversions/send HTTP/1.1", Some(serde_json::json!({"events": [{"event_name": "Purchase", "event_id": "o-1"}]}))),
+        ("GET /ads/conversions/routes HTTP/1.1", None),
+        ("PUT /ads/conversions/routes HTTP/1.1", Some(serde_json::json!({"event_name": "Purchase", "ad_account_id": 12, "destination_id": "px1"}))),
+        ("DELETE /ads/conversions/routes/42 HTTP/1.1", None),
+        ("GET /ads/conversions/log?before=900&limit=20 HTTP/1.1", None),
+        ("GET /ads/conversions/log HTTP/1.1", None),
     ];
     assert_eq!(captured.len(), expected.len());
     for (raw, (line, body)) in captured.iter().zip(expected.iter()) {

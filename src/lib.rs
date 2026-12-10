@@ -43,6 +43,7 @@ mod client;
 mod error;
 mod feature_request_params;
 pub mod resources;
+mod saved_text_params;
 mod tag_params;
 mod types;
 pub mod webhooks;
@@ -51,23 +52,28 @@ mod x_statistics_params;
 pub use client::{Client, ClientBuilder, VERSION};
 pub use error::Error;
 pub use feature_request_params::{CreateFeatureRequestParams, ListLimitsParams};
+pub use saved_text_params::{
+    CreateSavedTextParams, ListSavedTextsParams, SavedText, SavedTextButton, UpdateSavedTextParams,
+};
 pub use tag_params::{ApplyTagsParams, CreateTagParams, TagAnalyticsParams, TagRef, UpdateTagParams};
 pub use x_statistics_params::{
     UpdateAccountParams, XStatisticsInput, XStatisticsPostSchedule, X_STATISTICS_WEBHOOK_EVENTS,
 };
 pub use types::{
-    AccountAnalyticsParams, AdBudget, AdDraftAd, AdDraftParams, AdDraftPlatform, AdDraftSchedule,
-    AdDraftTargeting, AdMediaFile, AdPlacementMedia, AdSchedule, AnalyticsOverviewParams,
+    AccountAnalyticsParams, AdBudget, AdDraftAd, AdDraftAdSet, AdDraftParams, AdDraftPlatform, AdDraftSchedule,
+    AdDraftTargeting, AdMediaFile, AdPlacementMedia, AdSchedule, AdSecondChanceParams, AnalyticsOverviewParams,
     ApprovePostParams, AutomationResultsParams, AttachAdDraftAccountParams, BestTimesParams, BoostPostMultiParams, BoostPostParams,
-    CheckMediaParams, Content, CreateAutomationParams, CreateFolderParams, CreateHashtagSetParams,
-    CreatePostParams,
+    CheckMediaParams, Content, CreateAutomationParams, CreateCalendarNoteParams, CreateFolderParams,
+    CreateHashtagSetParams, CreatePostParams,
     CreateWebhookParams, GetMessagesParams, Hashtags, KeywordMetricsParams, KeywordResearchParams,
     LaunchAdDraftParams, ListAdCampaignsParams, ListAdCreativesParams, ListAutomationEventsParams,
+    ListCalendarNotesParams,
     ListAutomationsParams, ListConversationsParams, ListMediaParams,
     ListPinterestProductsParams, ListPostsParams,
     MakeAdCreativesParams, MediaEntry, MediaRefs, NextUnansweredParams, RecentPlatformPostsParams, RejectPostParams,
     ReplyParams,
-    SearchLocationsParams, UpdateAdCampaignParams, UpdateAutomationParams, UpdateFolderParams,
+    SearchLocationsParams, UpdateAdCampaignParams, UpdateAutomationParams, UpdateCalendarNoteParams,
+    UpdateFolderParams,
     UpdateHashtagSetParams, UpdateMediaParams, UpdatePostParams,
     UpdateWebhookParams, UploadMediaFromBase64Params, UploadMediaFromUrlParams, UploadMediaParams,
     UserTag,

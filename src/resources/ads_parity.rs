@@ -411,7 +411,10 @@ impl AdAudiences<'_> {
     /// `user_provided`, `partner_provided` or `both`, as the person says) and
     /// the first members as `schema` + `rows` (the shape of
     /// [`add_members`](AdAudiences::add_members); Pinterest makes a list only
-    /// together with its first people). Requires `ads:write`.
+    /// together with its first people). With `rows`, send
+    /// `consent_confirmed: true` only when every person agreed that their
+    /// data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms), or the API answers
+    /// `400 consent_confirmation_required`. Requires `ads:write`.
     pub async fn create<B: Serialize>(&self, params: B) -> Result<Value, Error> {
         self.client.post_json("/ads/audiences", &to_body(&params)?).await
     }
@@ -441,15 +444,19 @@ impl AdAudiences<'_> {
     /// code, `first_name`, `last_name`, `city`, `state`, `zip`, `country`,
     /// `external_id`, `dob_year`, `gender`, `maid`) and `rows` (at most
     /// 10,000). Send the raw values: OmniSocials normalizes and SHA-256
-    /// hashes them before they leave and stores nothing. Requires `ads:write`.
+    /// hashes them before they leave and stores nothing. Send
+    /// `consent_confirmed: true` only when every person in the rows agreed
+    /// that their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms) (explicit consent for people
+    /// in the EU, the UK and Switzerland); without it the API answers
+    /// `400 consent_confirmation_required`. Requires `ads:write`.
     pub async fn add_members<B: Serialize>(&self, audience_id: &str, params: B) -> Result<Value, Error> {
         let path = format!("{}/members", Self::audience_path(audience_id));
         self.client.post_json(&path, &to_body(&params)?).await
     }
 
     /// `DELETE /ads/audiences/:audience_id/members` - remove people (the same
-    /// body as [`add_members`](AdAudiences::add_members)). Requires
-    /// `ads:write`.
+    /// body as [`add_members`](AdAudiences::add_members), without
+    /// `consent_confirmed`). Requires `ads:write`.
     pub async fn remove_members<B: Serialize>(&self, audience_id: &str, params: B) -> Result<Value, Error> {
         let path = format!("{}/members", Self::audience_path(audience_id));
         self.client.send_json(Method::DELETE, &path, &to_body(&params)?, Retry::All).await
@@ -550,8 +557,9 @@ impl AdConversions<'_> {
     }
 
     /// `POST /ads/conversions/custom` - `ad_account_id`, `name`,
-    /// `destination_id` and an `event` and/or `url_contains` rule. Requires
-    /// `ads:write`.
+    /// `destination_id` and an `event` and/or `url_contains` rule.
+    /// `link_all_campaigns: true` (LinkedIn only) links the new rule to every
+    /// campaign of the ad account, up to 200. Requires `ads:write`.
     pub async fn create_custom<B: Serialize>(&self, params: B) -> Result<Value, Error> {
         self.client.post_json("/ads/conversions/custom", &to_body(&params)?).await
     }
@@ -559,9 +567,56 @@ impl AdConversions<'_> {
     /// `POST /ads/conversions/events` - `ad_account_id`, `destination_id` and
     /// up to 1,000 `events`. Send the raw email and phone: OmniSocials
     /// normalizes and SHA-256 hashes them before they leave and stores
-    /// nothing. Requires `ads:write`.
+    /// nothing. Pass `consent` and `opt_out` per event: an event a network
+    /// may not get is not sent and comes back in `held`. `test: true` checks
+    /// the events and records none: Google and Pinterest check them
+    /// on the network (`network_checked: true` in the answer); Meta, TikTok, LinkedIn, X and Snapchat get nothing, only OmniSocials' own checks run
+    /// (`network_checked: false`). Requires `ads:write`.
     pub async fn send_events<B: Serialize>(&self, params: B) -> Result<Value, Error> {
         self.client.post_json("/ads/conversions/events", &to_body(&params)?).await
+    }
+
+    /// `POST /ads/conversions/send` - one call, every network. No ad account
+    /// or destination: up to 1,000 `events` (the same objects as
+    /// `send_events`), and each event goes to every network set for its
+    /// `event_name` (`set_route`). Each network gets only its own click ids.
+    /// Answers `received`, `sent`, `failed`, `held`, `events` with what each
+    /// network did (`deliveries`) and `unrouted` (names with no destination).
+    /// `test: true` sends every network a test. Requires `ads:write`.
+    pub async fn send_routed<B: Serialize>(&self, params: B) -> Result<Value, Error> {
+        self.client.post_json("/ads/conversions/send", &to_body(&params)?).await
+    }
+
+    /// `GET /ads/conversions/routes` - where each event name goes, per
+    /// network. Requires `ads:read`.
+    pub async fn list_routes(&self) -> Result<Value, Error> {
+        self.client.get("/ads/conversions/routes", Vec::new()).await
+    }
+
+    /// `PUT /ads/conversions/routes` - events of `event_name` go to
+    /// `destination_id` of `ad_account_id` (one that `destinations` lists).
+    /// One per name and network: a second call replaces the first.
+    /// `network_event` = the name this network gets when it differs (TikTok
+    /// `CompletePayment` for `Purchase`). At most 100 per workspace. Requires
+    /// `ads:write`.
+    pub async fn set_route<B: Serialize>(&self, params: B) -> Result<Value, Error> {
+        self.client.put_json("/ads/conversions/routes", &to_body(&params)?).await
+    }
+
+    /// `DELETE /ads/conversions/routes/:route_id` - stop sending that name
+    /// to that network. Requires `ads:write`.
+    pub async fn delete_route(&self, route_id: &str) -> Result<Value, Error> {
+        let path = format!("/ads/conversions/routes/{}", encode_path_segment(route_id));
+        self.client.delete(&path).await
+    }
+
+    /// `GET /ads/conversions/log` - the events sent with `send_routed` in the
+    /// last 30 days, newest first, with what each network did. No personal
+    /// data is kept. Query (`()` for none): `limit` (1 to 200, default 50)
+    /// and `before` (an event id: `next_before` of the last page). Requires
+    /// `ads:read`.
+    pub async fn log<Q: Serialize>(&self, query: Q) -> Result<Value, Error> {
+        self.client.get(&with_query("/ads/conversions/log", &query)?, Vec::new()).await
     }
 }
 
@@ -799,34 +854,46 @@ impl AdRules<'_> {
 }
 
 impl AdResults<'_> {
-    /// `GET /ads/campaign-results` (`from`, `to`, `campaign_id`, `metric`).
-    /// Requires `ads:read`.
+    /// `GET /ads/campaign-results` (`from`, `to`, `campaign_id`, `ad_id`,
+    /// `metric`). Each row carries `ad_id` (string, `null` for a row that
+    /// counts for its campaign). Requires `ads:read`.
     pub async fn list<Q: Serialize>(&self, query: Q) -> Result<Value, Error> {
         self.client.get(&with_query("/ads/campaign-results", &query)?, Vec::new()).await
     }
 
     /// `POST /ads/campaign-results` - upload `rows` (`day`, `metric`, `value`
-    /// and the campaign; at most 5,000). Sending a day again replaces it.
-    /// Requires `ads:write`.
+    /// and the ad or the campaign; at most 5,000). A row names an ad by
+    /// `ad_id` (`404 not_found` when it is not an ad of this workspace) or
+    /// `utm_content` (counts only when it is one of your ad ids, else the row
+    /// falls back to its campaign fields), or the campaign by `campaign_id`,
+    /// `external_campaign_id` + `platform`, `utm_campaign` or
+    /// `campaign_name`. The answer adds `matched_to_ads`. The names
+    /// `leads_qualified` and `leads_won` are refused (they come from lead
+    /// forms). Sending a day again replaces it. Requires `ads:write`.
     pub async fn upload<B: Serialize>(&self, params: B) -> Result<Value, Error> {
         self.client.post_json("/ads/campaign-results", &to_body(&params)?).await
     }
 
-    /// `GET /ads/campaign-results/totals` with the formulas. Requires
+    /// `GET /ads/campaign-results/totals` with the formulas (`from`, `to`,
+    /// `campaign_id`, `ad_id`; the answer echoes `ad_id`). Requires
     /// `ads:read`.
     pub async fn totals<Q: Serialize>(&self, query: Q) -> Result<Value, Error> {
         self.client.get(&with_query("/ads/campaign-results/totals", &query)?, Vec::new()).await
     }
 
-    /// `GET /ads/campaign-results/metrics` - your metric names and formulas.
-    /// Requires `ads:read`.
+    /// `GET /ads/campaign-results/metrics` - your metric names and formulas,
+    /// each with `main` (the main result) and `source` (`results` or
+    /// `leads`); the two lead metrics show once the workspace has a lead
+    /// form. Requires `ads:read`.
     pub async fn metrics(&self) -> Result<Value, Error> {
         self.client.get("/ads/campaign-results/metrics", Vec::new()).await
     }
 
     /// `PUT /ads/campaign-results/metrics/:key` - `label`, `unit` (`number`,
     /// `money`, `percent`), `formula` (for example `results_revenue /
-    /// spend`). Requires `ads:write`.
+    /// spend`), `main` (`true` makes it the main result and clears the flag
+    /// on every other metric). The lead keys take only `label` and `main`.
+    /// Requires `ads:write`.
     pub async fn put_metric<B: Serialize>(&self, key: &str, params: B) -> Result<Value, Error> {
         let path = format!("/ads/campaign-results/metrics/{}", encode_path_segment(key));
         self.client.put_json(&path, &to_body(&params)?).await

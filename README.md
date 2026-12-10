@@ -357,7 +357,7 @@ On update, `UpdatePostParams { discord: Some(json!({ "poll": null })), .. }` mer
 
 ### Chained threads (X, Bluesky, Mastodon, Threads)
 
-Provide 2 to 25 `thread_parts` to publish a chained thread instead of a single tweet. Each part is capped at 280 characters (25,000 for X Premium/Premium+ accounts) and can carry its own media (`media_ids` / `media_urls`, max 4 per part). The same `thread_parts` shape works for `bluesky` (300 chars per part), `mastodon` (500 chars per part) and `threads` (Meta Threads: 2 to 25 parts, 500 characters per part, up to 10 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1).
+Provide 2 to 25 `thread_parts` to publish a chained thread instead of a single tweet. Each part is capped at 280 characters (25,000 for X Premium/Premium+ accounts) and can carry its own media (`media_ids` / `media_urls`, max 4 per part). The same `thread_parts` shape works for `bluesky` (300 chars per part), `mastodon` (500 chars per part) and `threads` (Meta Threads: 2 to 25 parts, 500 characters per part, up to 20 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1).
 
 ```rust
 client.posts().create(CreatePostParams {
@@ -711,6 +711,74 @@ client.posts().create(CreatePostParams {
     hashtag_platforms: Some(vec!["instagram".into()]),
     ..Default::default()
 }).await?;
+```
+
+## Saved texts
+
+Save a first comment or a DM once under a name, and pick it again later (the Saved menu next to the field in the app). Uses the `posts:read` / `posts:write` scopes; what a key reads follows its creator's role: one that may create posts reads both kinds, one with only the inbox reads DMs, a client none.
+
+```rust
+use omnisocials::{
+    CreateSavedTextParams, ListSavedTextsParams, SavedText, SavedTextButton, UpdateSavedTextParams,
+};
+
+let dm = client.saved_texts().create(CreateSavedTextParams {
+    kind: "dm".into(), // or "first_comment"
+    name: "Guide DM".into(),
+    text: "Here's the guide. Tap the button below.".into(),
+    button: Some(SavedTextButton { title: "Get the guide".into(), url: "https://example.com/guide".into() }), // DM only
+}).await?;
+let id = dm["data"]["id"].as_str().unwrap();
+
+let dms = client.saved_texts().list(ListSavedTextsParams { kind: Some("dm".into()) }).await?; // Default::default() for both kinds
+let saved: Vec<SavedText> = serde_json::from_value(dms["data"].clone())?; // optional typed answer
+client.saved_texts().get(id).await?;
+client.saved_texts().update(id, UpdateSavedTextParams {
+    name: Some("Guide".into()), // a field left None keeps its value
+    ..Default::default()
+}).await?;
+client.saved_texts().update(id, UpdateSavedTextParams {
+    button: Some(None), // sends "button": null and removes the button
+    ..Default::default()
+}).await?;
+client.saved_texts().delete(id).await?; // resolves to Value::Null (204)
+```
+
+A first comment holds 2,200 characters and a DM 1,000 (640 with a button); a longer text is refused, never cut. Using a saved text copies it: pass `text` as a channel's `first_comment` on `posts().create`, or as `actions.dm.text` of an automation with `button` as `actions.dm.button`.
+
+## Calendar notes and manual posts
+
+A manual post is a placeholder on the calendar for a post your team makes by hand in a network's own app, for a format or a network OmniSocials does not publish (a Story with a poll, a WhatsApp status). OmniSocials never publishes it: with a time, the maker gets a notice in the app's bell at that time, and someone marks it as posted. A plain note on a day is `kind: "note"` (the default). Uses the `posts:read` / `posts:write` scopes.
+
+```rust
+use omnisocials::{CreateCalendarNoteParams, ListCalendarNotesParams, UpdateCalendarNoteParams};
+
+let note = client.calendar_notes().create(CreateCalendarNoteParams {
+    kind: Some("manual_post".into()),
+    title: "Poll: which colour next?".into(),
+    date: "2026-12-12".into(),
+    time: Some("18:00".into()), // HH:MM in `timezone`; leave it out for the day only
+    timezone: Some("Europe/Amsterdam".into()),
+    channels: Some(vec!["instagram".into(), "whatsapp".into()]),
+    format: Some("Story with a poll".into()),
+    ..Default::default()
+}).await?;
+let id = note["data"]["id"].as_str().unwrap();
+
+// What still waits to be posted (its time passed, nobody marked it as posted).
+let due = client.calendar_notes().list(ListCalendarNotesParams {
+    state: Some("due".into()),
+    ..Default::default()
+}).await?;
+println!("{} due ({})", due["data"].as_array().map_or(0, Vec::len), due["timezone"]);
+
+client.calendar_notes().update(id, UpdateCalendarNoteParams {
+    posted: Some(true),
+    posted_url: Some(Some("https://www.instagram.com/stories/omnisocials/1234567890".into())),
+    ..Default::default()
+}).await?;
+// time: Some(None) sends null and makes it day-only (color: Some(None) puts the default colour back);
+// posted: Some(false) undoes "posted".
 ```
 
 ## Post tags
@@ -1120,7 +1188,7 @@ let draft = client.ads().drafts().create(AdDraftParams {
     objective: "traffic".into(),
     platforms: vec!["meta".into(), "linkedin".into()],
     budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
-    schedule: Some(AdDraftSchedule { duration_days: Some(7) }),
+    schedule: Some(AdDraftSchedule { duration_days: Some(7), ..Default::default() }),
     targeting: AdDraftTargeting {
         countries: vec!["NL".into(), "BE".into()],
         automatic_audience: Some(true),
@@ -1140,11 +1208,59 @@ let draft = client.ads().drafts().create(AdDraftParams {
         link: "https://example.com/sale".into(),
         ..Default::default()
     }],
+    ..Default::default()
 }).await?;
 
 // A draft spends nothing. The person checks it and starts it in OmniSocials:
 println!("Check and start your ad: {}", draft["data"]["review_url"]);
 ```
+
+To plan the start, set `start_at` on the schedule: a date and time with its offset (ISO 8601), at most 90 days ahead, for example `AdDraftSchedule { duration_days: Some(7), start_at: Some(Some("2026-12-10T07:00:00-05:00".into())) }`. The person still starts the draft in OmniSocials; from then on the networks wait for that time, and a time that has passed by then starts at once. Google and Microsoft start on that day in the ad account's time zone. On `drafts().update` leave `start_at: None` to keep the planned start, or send `Some(None)` (JSON `null`) to remove it. The draft answers `schedule.start_at` in UTC, `null` when it starts as soon as the person starts it. `AdDraftSchedule` gained this field, so write `..Default::default()` in a struct literal that names only `duration_days`.
+
+Every new ad gets tracking tags on its link when it starts: `utm_source` (the network), `utm_medium=paid`, `utm_campaign` (the OmniSocials campaign id) and `utm_content` (the OmniSocials ad id). Your own `utm_*` on the link win, key by key; boosts and ads that already run are never tagged, and a link that would pass the network's length limit stays untagged. `tracking_tags: Some(false)` switches them off for a draft, `None` keeps the draft's choice (a new draft: on). `AdDraftParams` gained this field, so end a full struct literal with `..Default::default()`. With the tags on, the results your site records can be uploaded per ad: `client.ads().results().upload(json!({"rows": [{"day": "2026-12-01", "metric": "qualified_leads", "value": 3, "utm_content": "4812"}]}))` (or `ad_id`; a `utm_content` that is not one of your ad ids falls back to the row's campaign fields). `list` and `totals` take `ad_id`, and `put_metric(key, json!({"main": true}))` picks the main result.
+
+Several drafts for one task (one campaign idea in three versions, one ad per network): the first `drafts().create` answers `batch_id` and `batch_review_url`, one page where the person checks every draft of the task and starts them together. Pass that id on the next drafts of the task, `AdDraftParams { batch_id: draft["data"]["batch_id"].as_str().map(String::from), ..next }`, and hand over the one review link instead of each draft's own; only the person starts the review, in OmniSocials; an API key cannot. A `batch_id` that is not a uuid answers `400 validation_error`, an unknown one `404 batch_not_found` and a review that holds 50 drafts `409 batch_full`; a refused `batch_id` makes no draft. Only the create answer carries the two fields, and `drafts().update` never sends `batch_id`. `AdDraftParams` gained this field too, so end a full struct literal with `..Default::default()`.
+
+Several ad sets in one draft (for example two messages, each with its own daily amount): set `ad_sets` and leave `ads` empty (an empty `ads` is left out of the body). Each ad set becomes its own campaign on every network of the draft, named "Autumn sale · Price" there; targeting, schedule, goal and networks are shared. A draft holds 1 to 20 ad sets of 1 to 6 ads each.
+
+```rust
+use omnisocials::AdDraftAdSet;
+
+let ad = |url: &str, text: &str| AdDraftAd {
+    media: vec![AdMediaFile { url: url.into(), r#type: "image".into(), ..Default::default() }],
+    primary_text: text.into(),
+    link: "https://example.com/sale".into(),
+    ..Default::default()
+};
+let tested = client.ads().drafts().create(AdDraftParams {
+    name: Some("Autumn sale".into()),
+    objective: "traffic".into(),
+    platforms: vec!["meta".into()],
+    budget: AdBudget { amount: 10.0, currency: "EUR".into(), ..Default::default() },
+    targeting: AdDraftTargeting { countries: vec!["NL".into()], automatic_audience: Some(true), ..Default::default() },
+    ad_sets: Some(vec![
+        AdDraftAdSet {
+            name: Some("Price".into()),
+            budget_amount: Some(10.0),
+            ads: vec![ad("https://example.com/price.jpg", "30% off everything this week")],
+            ..Default::default()
+        },
+        AdDraftAdSet {
+            name: Some("Story".into()),
+            budget_amount: Some(15.0),
+            ads: vec![ad("https://example.com/story.jpg", "How Anna found her autumn coat")],
+            ..Default::default()
+        },
+    ]),
+    ..Default::default()
+}).await?;
+// The amounts add up: 25 EUR a day on Meta.
+for set in tested["data"]["ad_sets"].as_array().into_iter().flatten() {
+    println!("{} {} {}", set["key"], set["name"], set["campaign_ids"]);
+}
+```
+
+An ad set without an amount takes the draft's `budget.amount`, and `budget_amounts` (for example `Some(HashMap::from([("tiktok".to_string(), 20.0)]))`) gives it its own amount on one network. Send `ads` or `ad_sets`, not both (`400 validation_error`). Every draft answers `ad_sets` (`key`, `name`, `position`, `budget_amount`, `budget_amounts`, `ads`, `campaign_ids`), each entry of `campaigns` names its `set_key` and `set_name`, and `ads` stays the first set's ads. To change a draft with 2 or more ad sets, send every set again as `ad_sets` on `drafts().update`, each with the `key` the draft answered: a set without a known key is new, a set you leave out loses its campaigns that never started, and the flat `ads` answers `400 validation_error`. When the ad sets have different amounts, `drafts().launch` confirms them with `confirm_budget_amounts` (campaign id to amount). Before the first campaign starts, a draft that would take an ad account past its limit a day answers `400 budget_above_account_limit` with `limit` (`per_day`, `currency`, `total`, `ad_account_id`) in the error body and nothing starts. A campaign from `ads().list` or `ads().get` carries `set_key`, `set_name` and `set_position`. `AdDraftParams` gained the `ad_sets` field, so end a full struct literal with `..Default::default()`.
 
 With a key that has `ads:spend`, `client.ads().drafts().launch(group_id, LaunchAdDraftParams { confirm_budget_amount: Some(10.0), ..Default::default() })` (`group_id` from `draft["data"]["group_id"]`) starts the draft after the person agreed to the amount; Google is skipped with code `start_in_app`. Without `ads:spend` the call answers `403 start_in_app`.
 
@@ -1225,16 +1341,16 @@ Each group hangs off `client.ads()`. A network without a feature answers `400 no
 | `targeting()` | `search`, `browse`, `reach_estimate`, `bid_suggestions` |
 | `audiences()` | customer lists, lookalikes and company lists: `list`, `create`, `get`, `update`, `delete`, `add_members`, `remove_members`, `add_companies` (raw emails and phones are hashed before they leave) |
 | `lead_forms()`, `leads()` | lead forms (`list`, `create`, `get`, `update`, `delete`, `send_test_lead`) and their leads (`list`, `counts`, `update`) |
-| `conversions()` | `destinations`, `goals`, `create_custom`, `send_events` |
+| `conversions()` | `destinations`, `goals`, `create_custom`, `send_events` (to one destination); one call, every network: `send_routed` (each event to every network set for its name), `list_routes`, `set_route`, `delete_route`, `log` |
 | `insights()`, `reports()` | `query`, `campaign`, `ad`, `timeline`, `performance`, `alerts`; background reports (`list`, `start`, `get`) |
 | `rules()` | automated rules: `list`, `create`, `templates`, `preview`, `activity`, `undo`, `get`, `update`, `delete`, `preview_saved`, `runs` |
-| `results()` | your own numbers per campaign and day: `list`, `upload`, `totals`, `metrics`, `put_metric` |
+| `results()` | your own numbers per campaign or ad and day: `list`, `upload`, `totals`, `metrics`, `put_metric` |
 | `media()`, `previews()`, `partnership()`, `comments()` | the network's media library, previews drawn by the network (`create`, `for_ad`), Meta partnership ads (`list_content`, `list_permissions`, `set_permission`), comments on ads |
 | `accounts()` | one ad account: `identities`, `health`, `finance`, `update_settings`, `list_users`, `add_user`, `remove_user`, `activity`, `businesses`, `dsa`, `hierarchy` |
 | `reach_frequency()`, `studies()`, `budget_schedules()` | Meta reach and frequency, A/B tests, planned budget increases |
 | `google()` | Google reports: `search_terms`, `recommendations`, `keywords`, `assets`, `shared_budgets`, `bid_strategies`, `ad_schedule`, `labels`, `local_services_leads` |
 
-On campaigns: `client.ads().duplicate(id, ())` (a new draft) and `client.ads().bulk_status(&ids, "paused", None)`. `UpdateAdCampaignParams` takes `settings` (while the campaign is a draft), `AdDraftPlatform::Detailed` takes `settings` and `AdDraftTargeting` takes `networks` (the network's own targeting).
+On campaigns: `client.ads().duplicate(id, ())` (a new draft), `client.ads().bulk_status(&ids, "paused", None)` and `client.ads().second_chance(id, AdSecondChanceParams { .. })` (copies of ads with little spend in a new draft; the originals pause once a copy runs). `UpdateAdCampaignParams` takes `settings` (while the campaign is a draft), `AdDraftPlatform::Detailed` takes `settings` and `AdDraftTargeting` takes `networks` (the network's own targeting).
 
 ```rust
 use serde_json::json;

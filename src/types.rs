@@ -320,7 +320,7 @@ pub struct CreatePostParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mastodon: Option<Value>,
     /// Threads (Meta) options. Same `thread_parts` shape as `x` (2-25 parts,
-    /// 500 chars per part, up to 10 media per part; parts after the first
+    /// 500 chars per part, up to 20 media per part; parts after the first
     /// publish as replies to the previous part, and the Threads caption is
     /// taken from part 1). Also accepts `location_id`: a Threads location id
     /// from [`crate::resources::Locations::search_with`] with platform
@@ -794,6 +794,115 @@ pub struct UpdateHashtagSetParams {
     pub hashtags: Option<Hashtags>,
 }
 
+// ─── Calendar notes and manual posts ─────────────────────────────────────────
+
+/// Query for `GET /calendar/notes`
+/// (see [`crate::resources::CalendarNotes::list`]). Every field is optional.
+#[derive(Debug, Clone, Default)]
+pub struct ListCalendarNotesParams {
+    /// First day (YYYY-MM-DD). Default: today in `timezone`.
+    pub start_date: Option<String>,
+    /// Last day (YYYY-MM-DD). Default: 30 days after `start_date`; at most
+    /// 366 days.
+    pub end_date: Option<String>,
+    /// `"note"` or `"manual_post"`.
+    pub kind: Option<String>,
+    /// Manual posts in this state only: `"planned"`, `"due"` (what still
+    /// waits to be posted) or `"posted"`.
+    pub state: Option<String>,
+    /// IANA time zone of the days and times, e.g. `"Europe/Amsterdam"`.
+    /// Default: the person's OmniSocials setting, else UTC.
+    pub timezone: Option<String>,
+}
+
+/// Body for `POST /calendar/notes`. `title` and `date` are required.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CreateCalendarNoteParams {
+    /// `"note"` (default) or `"manual_post"`: a post the team makes by hand
+    /// in a network's own app. OmniSocials never publishes a manual post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The note's title, or what to post (at most 100 characters).
+    pub title: String,
+    /// The day (YYYY-MM-DD).
+    pub date: String,
+    /// Manual posts: the time (HH:MM, 24 hours) in `timezone`. Leave it out
+    /// for the day only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    /// IANA time zone of `time`. Default: the person's OmniSocials setting,
+    /// else UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Manual posts (required there): 1 to 6 of instagram, facebook, tiktok,
+    /// youtube, linkedin, linkedin_page, x, threads, pinterest, bluesky,
+    /// mastodon, google_business, telegram, discord, whatsapp, snapchat,
+    /// reddit, tumblr, wordpress, slack, whop, other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
+    /// Manual posts: the format, e.g. `"Story with a poll"` (at most 60
+    /// characters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Details (at most 500 characters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Manual posts: a notice in the maker's bell at the time. Default
+    /// `true` when there is a time; needs a time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remind: Option<bool>,
+    /// Notes: the paper colour (#RRGGBB), default `#FFE895`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Body for `PATCH /calendar/notes/:id`. Send at least one field; `kind`
+/// cannot change (`400 invalid_kind`). `None` leaves a field untouched; for
+/// `description`, `time`, `format`, `color` and `posted_url`, `Some(None)`
+/// sends JSON `null` and clears it (`color` gets the default #FFE895 back).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateCalendarNoteParams {
+    /// New title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Details: `Some(Some(..))` sets, `Some(None)` clears.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    /// Moves it to another day (YYYY-MM-DD); a manual post keeps its time of
+    /// day in `timezone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// Manual posts: `Some(Some("HH:MM"))` sets a new time (the bell rings
+    /// again), `Some(None)` makes it day-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<Option<String>>,
+    /// IANA time zone of `date` and `time`. It only reads the time and a
+    /// move: send it with `time` or `date` (alone it answers `400 no_fields`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Manual posts: the full new list of networks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
+    /// Manual posts: `Some(Some(..))` sets the format, `Some(None)` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<Option<String>>,
+    /// Manual posts: turn the bell at the time on or off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remind: Option<bool>,
+    /// Notes: `Some(Some("#RRGGBB"))` sets the paper colour, `Some(None)`
+    /// puts the default #FFE895 back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<String>>,
+    /// Manual posts: `Some(true)` marks it as posted now (a second `true`
+    /// changes nothing), `Some(false)` undoes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posted: Option<bool>,
+    /// Manual posts: the https link to the live post, with `posted:
+    /// Some(true)` or on a posted one. `Some(None)` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posted_url: Option<Option<String>>,
+}
+
 // ─── Analytics ───────────────────────────────────────────────────────────────
 
 /// Query for `GET /analytics/overview`.
@@ -1141,7 +1250,7 @@ pub struct ListAdCampaignsParams {
     /// `"completed"` or `"error"`.
     pub status: Option<String>,
     /// `"meta"`, `"pinterest"`, `"tiktok"`, `"linkedin"`, `"x"`, `"google"`,
-    /// `"reddit"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
+    /// `"reddit"`, `"snapchat"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
     pub platform: Option<String>,
     /// `"campaign"` or `"boost"`.
     pub campaign_type: Option<String>,
@@ -1282,6 +1391,31 @@ pub struct UpdateAdCampaignParams {
     pub settings: Option<Value>,
 }
 
+/// Body for `POST /ads/campaigns/:id/second-chance` (see
+/// [`crate::resources::Ads::second_chance`]): copy ads of a campaign that ran
+/// into a new draft with one ad set. `None` fields are left out.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AdSecondChanceParams {
+    /// The ads to copy (the ads of `ads().campaign_ads().list`, or
+    /// `second_chance_hint.ad_ids` of [`crate::resources::Ads::get`]), as
+    /// numeric strings. Text A and text B of one ad go together. At most 6
+    /// ads.
+    pub ad_ids: Vec<String>,
+    /// The new ad set's amount a day in MAJOR units of the account's currency
+    /// (10.0 = 10 EUR). The network minimum applies.
+    pub daily_amount: f64,
+    /// When the copies start (ISO 8601). `None` = as soon as the draft starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<String>,
+    /// How many days the copies run. `None` = the source campaign's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_days: Option<u32>,
+    /// Meta only: each copy shows the original's post, so its likes and
+    /// comments stay. `None` = false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_engagement: Option<bool>,
+}
+
 /// Body for `POST /ads/research/keywords` (see
 /// [`crate::resources::Ads::research_keywords`]). Give `keywords`, `url` or
 /// both.
@@ -1330,7 +1464,7 @@ pub struct KeywordMetricsParams {
 #[serde(untagged)]
 pub enum AdDraftPlatform {
     /// A network key: `"meta"`, `"pinterest"`, `"tiktok"`, `"linkedin"`,
-    /// `"x"`, `"google"`, `"reddit"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
+    /// `"x"`, `"google"`, `"reddit"`, `"snapchat"`, `"openai"` (ads in ChatGPT) or `"microsoft"`.
     Key(String),
     /// A network with its own daily amount or ad account.
     Detailed {
@@ -1362,11 +1496,24 @@ impl From<String> for AdDraftPlatform {
     }
 }
 
-/// How long a draft runs.
+/// How long a draft runs, and when it starts.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AdDraftSchedule {
     /// Days; `None` is sent as `null` and runs the ad until it is stopped.
     pub duration_days: Option<u32>,
+    /// When the ads start. `Some(Some(..))` sets a date and time WITH its
+    /// offset (ISO 8601, for example `"2026-12-10T07:00:00-05:00"`, at most
+    /// 90 days ahead; a date without a time or without an offset answers
+    /// `400 validation_error`). `Some(None)` sends JSON `null` and removes the
+    /// planned start. `None` leaves the key out and keeps the draft's planned
+    /// start (on create: no planned start). The draft still starts only when a
+    /// person presses Start in OmniSocials; from then on the networks wait for
+    /// this time, and a time that has passed by then starts at once. Google
+    /// and Microsoft start on that day in the ad account's time zone (no time
+    /// of day). The draft answers `schedule.start_at` as the planned start in
+    /// UTC, `null` when it starts as soon as the person starts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<Option<String>>,
 }
 
 /// Who a draft reaches.
@@ -1493,6 +1640,36 @@ pub struct AdDraftAd {
     pub placement_media: Option<AdPlacementMedia>,
 }
 
+/// One ad set of a draft ([`AdDraftParams::ad_sets`]). It becomes its own
+/// campaign on every network of the draft, with its own daily amount and
+/// ads. Targeting, schedule, goal and networks come from the draft. The
+/// draft answers each set in `ad_sets` (`key`, `name`, `position`,
+/// `budget_amount`, `budget_amounts`, `ads`, `campaign_ids`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AdDraftAdSet {
+    /// The key the draft answered in `ad_sets[].key`. Pass it on `update`
+    /// to keep this ad set and its campaigns. `None` or an unknown key makes
+    /// a new ad set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// At most 80 characters. With 2 or more ad sets each network campaign
+    /// is named "<draft name> · <set name>". `None`: "Ad set 1", "Ad set 2"
+    /// and so on; a name used twice gets its number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// This ad set's daily amount per network, in major units (10 = 10 a
+    /// day). `None`: the draft's `budget.amount`. The amounts of all ad sets
+    /// add up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_amount: Option<f64>,
+    /// This ad set's own daily amount on one network, keyed by network (for
+    /// example `"tiktok"` to `20.0`). It wins over `budget_amount` there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_amounts: Option<HashMap<String, f64>>,
+    /// 1 to 6 ads, the same shape as [`AdDraftParams::ads`].
+    pub ads: Vec<AdDraftAd>,
+}
+
 /// Body for `POST /ads/drafts` and `PUT /ads/drafts/:group_id` (the full
 /// draft; see [`crate::resources::AdDrafts::create`]).
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1517,8 +1694,43 @@ pub struct AdDraftParams {
     pub schedule: Option<AdDraftSchedule>,
     /// Who it reaches.
     pub targeting: AdDraftTargeting,
-    /// The ads.
+    /// The ads of a draft with one ad set (1 to 6). An empty list is left
+    /// out: leave it empty when you send `ad_sets`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ads: Vec<AdDraftAd>,
+    /// 1 to 20 ad sets (2026-12-10). Each becomes its own campaign on every
+    /// network, with its own name, daily amount and 1 to 6 ads; targeting,
+    /// schedule, goal and networks are shared. Send `ads` or `ad_sets`, not
+    /// both: ads in both answer `400 validation_error`. On `update` send
+    /// every ad set again, each with the `key` the draft answered: a set
+    /// without a known key is new, and a set you leave out loses its
+    /// campaigns that never started. A draft with 2 or more ad sets refuses
+    /// the flat `ads` (`400 validation_error`, `param: "ad_sets"`). `None`
+    /// leaves the key out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ad_sets: Option<Vec<AdDraftAdSet>>,
+    /// Tracking tags on every new ad: `utm_source` (the network),
+    /// `utm_medium=paid`, `utm_campaign` (the OmniSocials campaign id) and
+    /// `utm_content` (the OmniSocials ad id), added to the ad's link at the
+    /// start, so the results your site records can be uploaded per ad
+    /// (`ads().results().upload` with `utm_content`). Your own `utm_*` on the
+    /// link win, key by key. Never on boosts or on ads that already run; a
+    /// link that would pass the network's length limit stays untagged.
+    /// `None` leaves the key out and keeps the draft's choice (a new draft:
+    /// on); `Some(false)` switches them off. The draft answers
+    /// `tracking_tags`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracking_tags: Option<bool>,
+    /// [`crate::resources::AdDrafts::create`] only (`update` never sends
+    /// it): the `batch_id` an earlier draft of this task answered, so this
+    /// draft joins its review, one page where the person checks and starts
+    /// every draft of the task. `None` on the first draft: it starts a new
+    /// review, and the answer carries `batch_id` and `batch_review_url`. Not
+    /// a uuid answers `400 validation_error`, not a review of this workspace
+    /// `404 batch_not_found`, a review with 50 drafts `409 batch_full`; a
+    /// refused `batch_id` makes no draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
 }
 
 /// Body for `POST /ads/drafts/:group_id/account` (see

@@ -10,7 +10,7 @@ use super::ads_parity::{
 use crate::client::{encode_path_segment, Client, Retry};
 use crate::error::Error;
 use crate::types::{
-    AdDraftParams, AttachAdDraftAccountParams, BoostPostMultiParams, BoostPostParams,
+    AdDraftParams, AdSecondChanceParams, AttachAdDraftAccountParams, BoostPostMultiParams, BoostPostParams,
     KeywordMetricsParams, KeywordResearchParams, LaunchAdDraftParams, ListAdCampaignsParams,
     ListAdCreativesParams, MakeAdCreativesParams, UpdateAdCampaignParams,
 };
@@ -443,6 +443,34 @@ impl<'a> Ads<'a> {
     pub async fn duplicate<B: Serialize>(&self, id: &str, params: B) -> Result<Value, Error> {
         post_maybe_empty(self.client, &format!("{}/duplicate", campaign_path(id)), &params).await
     }
+
+    /// `POST /ads/campaigns/:id/second-chance` - give ads that got little
+    /// spend a second chance: copies the picked ads (`ad_ids`, at most 6;
+    /// text A and text B of one ad go together) of a campaign that ran into a
+    /// new DRAFT with one ad set and its own `daily_amount` (major units).
+    /// Same network, ad account, goal, audience and settings; new ids and new
+    /// tracking tags. Nothing spends: the draft starts like any draft
+    /// ([`AdDrafts::launch`] or a person at `review_url`). Once a copy runs,
+    /// the originals pause by themselves. Pick the ads from
+    /// `second_chance_hint.ad_ids` of [`get`](Ads::get) or any ad of the
+    /// campaign. Meta only: `keep_engagement: Some(true)` shows the original
+    /// posts, so their likes and comments stay. Answers the draft (as
+    /// [`AdDrafts::get`]) with `second_chance` (`from_campaign_id`,
+    /// `from_name`, `ad_count`, `keep_engagement`, `originals_paused_at`) and
+    /// `review_url`. Errors: `400 validation_error` / `too_many_ads`, `404
+    /// ad_not_found`, `409 already_second_chance` / `not_started` /
+    /// `keep_engagement_unavailable`. Requires `ads:write` and the
+    /// `manage_ads` permission.
+    ///
+    /// [`get`](Ads::get) also carries `second_chance` (on a campaign made
+    /// here), `second_chance_hint` (the ads under 5% of the spend in 4 days)
+    /// and `second_chances`; each ad of `campaign_ads()` carries
+    /// `second_chance` (`group_id`, `campaign_id`, `paused_at`) or null.
+    pub async fn second_chance(&self, id: &str, params: AdSecondChanceParams) -> Result<Value, Error> {
+        self.client
+            .post_json(&format!("{}/second-chance", campaign_path(id)), &params)
+            .await
+    }
 }
 
 impl AdDrafts<'_> {
@@ -459,7 +487,15 @@ impl AdDrafts<'_> {
     /// the dashboard, where the person checks and starts the ad: hand it
     /// over) and per network `readiness`. A `budget.currency` other than the
     /// attached ad account's currency answers `400 currency_mismatch` with
-    /// `param: "budget.currency"`. Requires `ads:write`.
+    /// `param: "budget.currency"`. Several drafts for one task: the first
+    /// answers `batch_id` and `batch_review_url`; pass that id as
+    /// `AdDraftParams::batch_id` on the next ones and hand over the one
+    /// review page, where the person starts them all at once (only in
+    /// OmniSocials; the answer carries the two fields on create only).
+    /// Several ad sets in one draft: set `AdDraftParams::ad_sets` and leave
+    /// `ads` empty; each set becomes its own campaign per network with its
+    /// own daily amount, and the answer lists them in `ad_sets`. Requires
+    /// `ads:write`.
     pub async fn create(&self, params: AdDraftParams) -> Result<Value, Error> {
         self.client.post_json("/ads/drafts", &params).await
     }
@@ -473,8 +509,12 @@ impl AdDrafts<'_> {
     /// Networks that already started are left alone (`campaigns[].editable`).
     /// A `budget.currency` other than the attached ad account's currency
     /// answers `400 currency_mismatch` with `param: "budget.currency"`.
-    /// Requires `ads:write`.
+    /// `batch_id` is never sent here (a review is chosen at create). A draft
+    /// with 2 or more ad sets takes them all as `ad_sets`, each with the
+    /// `key` the draft answered; the flat `ads` answers
+    /// `400 validation_error` there. Requires `ads:write`.
     pub async fn update(&self, group_id: &str, params: AdDraftParams) -> Result<Value, Error> {
+        let params = AdDraftParams { batch_id: None, ..params };
         self.client.put_json(&draft_path(group_id), &params).await
     }
 
